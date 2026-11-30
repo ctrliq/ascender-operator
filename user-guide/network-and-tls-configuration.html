@@ -2405,7 +2405,7 @@
 </code></pre></div>
 <h4 id="ingress-type">Ingress Type<a class="headerlink" href="#ingress-type" title="Permanent link">&para;</a></h4>
 <p>By default, the Ascender Operator is not opinionated and won't force a specific ingress type on you. So, when the <code>ingress_type</code> is not specified, it will default to <code>none</code> and nothing ingress-wise will be created.</p>
-<p>The <code>ingress_type</code> supported options are: <code>none</code>, <code>ingress</code> and <code>route</code>. To toggle between these options, you can add the following to your AWX CRD:</p>
+<p>The <code>ingress_type</code> supported options are: <code>none</code>, <code>ingress</code>, <code>route</code> and <code>httproute</code>. To toggle between these options, you can add the following to your Ascender CR. See <a href="#changing-ingress_type">Changing ingress_type</a> for what happens to the old object when you switch.</p>
 <ul>
 <li>None</li>
 </ul>
@@ -2507,6 +2507,80 @@
 <a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="w">  </span><span class="nt">ingress_controller</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">contour</span>
 </code></pre></div>
 <ul>
+<li>Gateway API (HTTPRoute)</li>
+</ul>
+<p>The <code>httproute</code> type creates a <a href="https://gateway-api.sigs.k8s.io/">Gateway API</a> <code>HTTPRoute</code> (<code>gateway.networking.k8s.io/v1</code>) named after the instance and attaches it to an existing Gateway. The operator does not create the Gateway, its listeners or their TLS certificates. It requires the Gateway API CRDs v1.0 or later and a Gateway API implementation.</p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Description</th>
+<th>Default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>gateway_parent_refs</td>
+<td>Required. The Gateways to attach to, each a Gateway API <a href="https://gateway-api.sigs.k8s.io/reference/api-spec/#parentreference">ParentReference</a>. <code>sectionName</code> picks a listener by its <code>name</code></td>
+<td><code>[]</code></td>
+</tr>
+<tr>
+<td>gateway_annotations</td>
+<td>HTTPRoute annotations</td>
+<td>Empty string</td>
+</tr>
+<tr>
+<td>ingress_hosts</td>
+<td>The <code>hostname</code> of each entry becomes an HTTPRoute hostname. <code>tls_secret</code> is ignored: TLS is configured on the Gateway listener</td>
+<td>Empty string</td>
+</tr>
+<tr>
+<td>hostname</td>
+<td>The HTTPRoute hostname when <code>ingress_hosts</code> is empty. With neither set, the route answers for every hostname the listener accepts</td>
+<td>Empty string</td>
+</tr>
+<tr>
+<td>ingress_path</td>
+<td>Path prefix the route matches</td>
+<td>/</td>
+</tr>
+</tbody>
+</table>
+<p><code>ingress_class_name</code>, <code>ingress_controller</code>, <code>ingress_annotations</code> and <code>ingress_path_type</code> do not apply to an HTTPRoute. The route targets port 80 of the <code>&lt;instance-name&gt;-service</code> Service, which the default <code>ClusterIP</code> <code>service_type</code> provides.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nn">---</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="nt">spec</span><span class="p">:</span>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">  </span><span class="l l-Scalar l-Scalar-Plain">...</span>
+<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">  </span><span class="l l-Scalar l-Scalar-Plain">ingress_type</span><span class="p p-Indicator">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">httproute</span>
+<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="w">  </span><span class="nt">ingress_hosts</span><span class="p">:</span>
+<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">hostname</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ascender-demo.example.com</span>
+<a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a><span class="w">  </span><span class="nt">gateway_parent_refs</span><span class="p">:</span>
+<a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">shared-gateway</span>
+<a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a><span class="w">      </span><span class="nt">namespace</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">gateway-system</span>
+<a id="__codelineno-6-10" name="__codelineno-6-10" href="#__codelineno-6-10"></a><span class="w">      </span><span class="nt">sectionName</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">https</span>
+<a id="__codelineno-6-11" name="__codelineno-6-11" href="#__codelineno-6-11"></a><span class="w">  </span><span class="nt">gateway_annotations</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">|</span>
+<a id="__codelineno-6-12" name="__codelineno-6-12" href="#__codelineno-6-12"></a><span class="w">    </span><span class="no">environment: testing</span>
+</code></pre></div>
+<p>TLS is terminated on the Gateway listener. An example listener for the route above:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="nt">listeners</span><span class="p">:</span>
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">https</span><span class="w">                 </span><span class="c1"># matches sectionName</span>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="w">    </span><span class="nt">protocol</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">HTTPS</span>
+<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="w">    </span><span class="nt">port</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">443</span>
+<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="w">    </span><span class="nt">hostname</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ascender-demo.example.com</span>
+<a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a><span class="w">    </span><span class="nt">tls</span><span class="p">:</span>
+<a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a><span class="w">      </span><span class="nt">mode</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Terminate</span>
+<a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a><span class="w">      </span><span class="nt">certificateRefs</span><span class="p">:</span>
+<a id="__codelineno-7-9" name="__codelineno-7-9" href="#__codelineno-7-9"></a><span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ascender-demo-tls</span>
+<a id="__codelineno-7-10" name="__codelineno-7-10" href="#__codelineno-7-10"></a><span class="w">    </span><span class="nt">allowedRoutes</span><span class="p">:</span>
+<a id="__codelineno-7-11" name="__codelineno-7-11" href="#__codelineno-7-11"></a><span class="w">      </span><span class="nt">namespaces</span><span class="p">:</span>
+<a id="__codelineno-7-12" name="__codelineno-7-12" href="#__codelineno-7-12"></a><span class="w">        </span><span class="nt">from</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Selector</span>
+<a id="__codelineno-7-13" name="__codelineno-7-13" href="#__codelineno-7-13"></a><span class="w">        </span><span class="nt">selector</span><span class="p">:</span>
+<a id="__codelineno-7-14" name="__codelineno-7-14" href="#__codelineno-7-14"></a><span class="w">          </span><span class="nt">matchLabels</span><span class="p">:</span>
+<a id="__codelineno-7-15" name="__codelineno-7-15" href="#__codelineno-7-15"></a><span class="w">            </span><span class="nt">kubernetes.io/metadata.name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">&lt;ascender namespace&gt;</span>
+</code></pre></div>
+<p>A listener admits routes only from its own namespace (<code>from: Same</code>) unless <code>allowedRoutes</code> says otherwise. The route's status shows whether each Gateway accepted it:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>kubectl -n &lt;namespace&gt; get httproute &lt;instance-name&gt; -o jsonpath='{.status.parents[*].conditions}'
+</code></pre></div>
+<ul>
 <li>Route</li>
 </ul>
 <p>The following variables are customizable when <code>ingress_type=route</code></p>
@@ -2541,14 +2615,23 @@
 </tr>
 </tbody>
 </table>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nn">---</span>
-<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="nt">spec</span><span class="p">:</span>
-<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">  </span><span class="l l-Scalar l-Scalar-Plain">...</span>
-<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">  </span><span class="l l-Scalar l-Scalar-Plain">ingress_type</span><span class="p p-Indicator">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">route</span>
-<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="w">  </span><span class="nt">route_host</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ascender-demo.example.com</span>
-<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="w">  </span><span class="nt">route_tls_termination_mechanism</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Passthrough</span>
-<a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a><span class="w">  </span><span class="nt">route_tls_secret</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">custom-route-tls-secret-name</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="nn">---</span>
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="nt">spec</span><span class="p">:</span>
+<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="w">  </span><span class="l l-Scalar l-Scalar-Plain">...</span>
+<a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="w">  </span><span class="l l-Scalar l-Scalar-Plain">ingress_type</span><span class="p p-Indicator">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">route</span>
+<a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a><span class="w">  </span><span class="nt">route_host</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ascender-demo.example.com</span>
+<a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a><span class="w">  </span><span class="nt">route_tls_termination_mechanism</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Passthrough</span>
+<a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a><span class="w">  </span><span class="nt">route_tls_secret</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">custom-route-tls-secret-name</span>
 </code></pre></div>
+<h5 id="changing-ingress_type">Changing ingress_type<a class="headerlink" href="#changing-ingress_type" title="Permanent link">&para;</a></h5>
+<p>When <code>ingress_type</code> changes between <code>ingress</code>, <code>route</code> and <code>httproute</code>, the operator creates the new object and then deletes the object it created for the previous value.</p>
+<ul>
+<li>Only objects owned by this Ascender CR are deleted.</li>
+<li>The previous value is read from <code>status.ingressType</code>. If it is not set, nothing is deleted.</li>
+<li>Changing to or from <code>none</code> deletes nothing.</li>
+<li>When switching to <code>httproute</code>, the previous object is deleted only after every Gateway in <code>gateway_parent_refs</code> has accepted the route and resolved its backend. The operator waits up to two minutes at the end of the reconcile. If the route is not accepted, the reconcile fails, the previous object is kept, and the change is retried on the next reconcile. To back out, set <code>ingress_type</code> to its previous value and delete the HTTPRoute with <code>kubectl -n &lt;namespace&gt; delete httproute &lt;instance-name&gt;</code>.</li>
+</ul>
+<p>To switch without downtime, create an HTTPRoute with a different name, for example <code>&lt;instance-name&gt;-cutover</code>, the same <code>parentRefs</code> and <code>hostnames</code>, and a backendRef to the <code>&lt;instance-name&gt;-service</code> Service on port 80. Point DNS at the Gateway, then change <code>ingress_type</code> and delete the cutover route.</p>
 
 
 
