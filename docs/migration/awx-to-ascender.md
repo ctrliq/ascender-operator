@@ -76,14 +76,17 @@ This script deletes the postgres StatefulSet as one of the objects it recreates.
 the upgrade, it would take that pod away, and the operator would start an empty
 `<name>-postgres-18` beside the real data. So the script refuses until the upgrade is
 over: one postgres StatefulSet, named for the version the operator runs, with web and
-task scaled back up. Let the upgraded operator finish with the `AWX` first, then migrate.
+task scaled back up. The oldest installs' unversioned `<name>-postgres` counts as an older
+one too. Let the upgraded operator finish with the `AWX` first, then migrate.
 
 The expected version is 18, the operator's `supported_pg_version`. Pass
 `--expect-pg-version` only if you run an operator that expects another.
 
 ## An external database
 
-When the postgres configuration secret says `type: unmanaged`, the database is left
+The postgres configuration secret is the one the resource's
+`spec.postgres_configuration_secret` names, or `<name>-postgres-configuration` when it
+names none, as for the operator. When it says `type: unmanaged`, the database is left
 alone. The operator reads the database name and user from that secret, whichever kind
 the resource is, so nothing about the database has to change. The script moves the
 resource and rebuilds the web and task Deployments, and skips everything to do with
@@ -91,7 +94,9 @@ postgres.
 
 ## Reversing it
 
-The state directory is what makes the move reversible, database included:
+The state directory is what makes the move reversible, database included. It holds a
+copy of the postgres configuration secret, password included, so the script makes it
+readable by its owner only:
 
 ```bash
 ./hack/migrate-awx-to-ascender.sh -n <namespace> <name> --rollback --state-dir <dir> --apply
