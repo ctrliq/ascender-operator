@@ -106,7 +106,10 @@ Carry on from the saved state rather than starting again:
 ```
 
 Every step is written to tolerate being run twice: a rename that has already happened is
-skipped, and a resource that already exists is left alone. A run that reaches the end
+skipped, judged by the names the database has rather than the secret, and a resource that
+already exists is left alone. Once the new resource exists, the workloads the operator has
+rebuilt for it are not removed a second time. `source.json` is the last file the save step
+writes, so a directory without it has nothing to resume. A run that reaches the end
 writes `<state-dir>/done`, and every `--apply` clears it first, so a directory without it
 belongs to a run that did not finish.
 

@@ -14,8 +14,11 @@ objects are named by a kustomize prefix, which moved from `awx-operator-` to
 names it is given, so an upgrade leaves eleven old objects beside eleven new ones,
 including a second operator Deployment. This deletes the old set.
 
-- Once per cluster, after upgrading the operator.
-- Takes a namespace and nothing else.
+- Once per namespace that runs an operator, after upgrading it there.
+- Takes a namespace and nothing else. It removes that namespace's old objects, and
+  a cluster-wide `awx-operator-*` role or binding only once nothing else on the
+  cluster still binds it, so another namespace still on the old operator keeps
+  working.
 - Touches no deployment and no database. Nothing stops serving.
 
 **`migrate-awx-to-ascender.sh`** acts on one deployment. It moves it from the `AWX`
