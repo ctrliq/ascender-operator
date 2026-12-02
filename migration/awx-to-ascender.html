@@ -904,6 +904,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#upgrading-postgres-at-the-same-time" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Upgrading postgres at the same time
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#an-external-database" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2439,16 +2450,20 @@ that happens.</p>
 <p>In order, it:</p>
 <ul>
 <li>refuses unless the <code>Ascender</code> CRD is installed, the named <code>AWX</code> exists, no <code>Ascender</code>
-  of that name is in the way, every deployment and statefulset is ready, and the postgres
-  configuration secret says <code>type: managed</code></li>
+  of that name is in the way, every deployment and statefulset is ready, and the web and
+  task Deployments are not scaled to zero</li>
+<li>for a managed database, refuses unless there is exactly one postgres StatefulSet and it
+  runs the postgres major the operator expects (see below)</li>
 <li>records every object carrying an owner reference to the resource, and the uid of every
   pod, to a state directory</li>
-<li>scales the web and task Deployments to zero and waits for their pods to go, which is
-  where the deployment stops serving</li>
+<li>sets <code>web_replicas</code> and <code>task_replicas</code> to zero on the resource, so that a reconcile
+  cannot bring them back, then scales the web and task Deployments to zero and waits for
+  their pods to go, which is where the deployment stops serving. The saved spec keeps the
+  real counts, and the new resource is made from it</li>
 <li>renames the database and its role to <code>ascender</code> inside the postgres pod, and writes both
-  into the postgres configuration secret</li>
-<li>deletes the resource with <code>--cascade=orphan</code>, then deletes the two Deployments and the
-  StatefulSet, whose selectors cannot be changed</li>
+  into the postgres configuration secret (a managed database only)</li>
+<li>deletes the resource with <code>--cascade=orphan</code>, then deletes the two Deployments and, for
+  a managed database, the postgres StatefulSet, whose selectors cannot be changed</li>
 <li>creates the <code>Ascender</code> from the saved spec, under the same name, and copies the status
   across so the secret names and <code>upgradedPostgresVersion</code> are not derived again</li>
 <li>repoints the owner references of everything that survived, and drops the leftover
@@ -2460,12 +2475,32 @@ that happens.</p>
 owner reference to the resource, so it is not deleted and the rebuilt StatefulSet binds
 the same volume. The database is renamed in place rather than dumped and reloaded, and
 the secrets outlive the resource because <code>garbage_collect_secrets</code> defaults to <code>false</code>.</p>
+<h2 id="upgrading-postgres-at-the-same-time">Upgrading postgres at the same time<a class="headerlink" href="#upgrading-postgres-at-the-same-time" title="Permanent link">&para;</a></h2>
+<p>An operator upgrade that raises the postgres major, such as 15 to 18, moves the data
+itself the next time it reconciles the <code>AWX</code>. It streams a <code>pg_dump</code> from the running
+<code>&lt;name&gt;-postgres-15-0</code> pod into a new <code>&lt;name&gt;-postgres-18</code> StatefulSet, then deletes the
+old one. It starts only from that running pod: with no older pod, it assumes the upgrade
+already happened.</p>
+<p>This script deletes the postgres StatefulSet as one of the objects it recreates. Run before
+the upgrade, it would take that pod away, and the operator would start an empty
+<code>&lt;name&gt;-postgres-18</code> beside the real data. So the script refuses until the upgrade is
+over: one postgres StatefulSet, named for the version the operator runs, with web and
+task scaled back up. The oldest installs' unversioned <code>&lt;name&gt;-postgres</code> counts as an older
+one too. Let the upgraded operator finish with the <code>AWX</code> first, then migrate.</p>
+<p>The expected version is 18, the operator's <code>supported_pg_version</code>. Pass
+<code>--expect-pg-version</code> only if you run an operator that expects another.</p>
 <h2 id="an-external-database">An external database<a class="headerlink" href="#an-external-database" title="Permanent link">&para;</a></h2>
-<p>The script refuses when the postgres configuration secret says <code>type: unmanaged</code>. It will
-only rename a database the operator manages. Rename the database and its role yourself,
-update the secret, and re-run with <code>--resume</code>.</p>
+<p>The postgres configuration secret is the one the resource's
+<code>spec.postgres_configuration_secret</code> names, or <code>&lt;name&gt;-postgres-configuration</code> when it
+names none, as for the operator. When it says <code>type: unmanaged</code>, the database is left
+alone. The operator reads the database name and user from that secret, whichever kind
+the resource is, so nothing about the database has to change. The script moves the
+resource and rebuilds the web and task Deployments, and skips everything to do with
+postgres.</p>
 <h2 id="reversing-it">Reversing it<a class="headerlink" href="#reversing-it" title="Permanent link">&para;</a></h2>
-<p>The state directory is what makes the move reversible, database included:</p>
+<p>The state directory is what makes the move reversible, database included. It holds a
+copy of the postgres configuration secret, password included, so the script makes it
+readable by its owner only:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>./hack/migrate-awx-to-ascender.sh<span class="w"> </span>-n<span class="w"> </span>&lt;namespace&gt;<span class="w"> </span>&lt;name&gt;<span class="w"> </span>--rollback<span class="w"> </span>--state-dir<span class="w"> </span>&lt;dir&gt;<span class="w"> </span>--apply
 </code></pre></div>
 <h2 id="if-it-stops-part-way">If it stops part way<a class="headerlink" href="#if-it-stops-part-way" title="Permanent link">&para;</a></h2>
@@ -2473,7 +2508,12 @@ update the secret, and re-run with <code>--resume</code>.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>./hack/migrate-awx-to-ascender.sh<span class="w"> </span>-n<span class="w"> </span>&lt;namespace&gt;<span class="w"> </span>&lt;name&gt;<span class="w"> </span>--apply<span class="w"> </span>--resume<span class="w"> </span>--state-dir<span class="w"> </span>&lt;dir&gt;
 </code></pre></div>
 <p>Every step is written to tolerate being run twice: a rename that has already happened is
-skipped, and a resource that already exists is left alone.</p>
+skipped, judged by the names the database has rather than the secret, and a resource that
+already exists is left alone. Once the new resource exists, the workloads the operator has
+rebuilt for it are not removed a second time. <code>source.json</code> is the last file the save step
+writes, so a directory without it has nothing to resume. A run that reaches the end
+writes <code>&lt;state-dir&gt;/done</code>, and every <code>--apply</code> clears it first, so a directory without it
+belongs to a run that did not finish.</p>
 <h2 id="afterwards">Afterwards<a class="headerlink" href="#afterwards" title="Permanent link">&para;</a></h2>
 <p>Recreate any backup or restore objects for this deployment as <code>AscenderBackup</code> and
 <code>AscenderRestore</code>. They default to <code>deployment_kind: AWX</code> and will no longer find it.</p>
