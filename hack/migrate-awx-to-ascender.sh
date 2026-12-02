@@ -18,7 +18,13 @@
 # touch is the data: the volume claim comes from volumeClaimTemplates and
 # carries no owner reference, the secrets outlive the resource because
 # garbage_collect_secrets defaults to false, and the database is renamed rather
-# than dumped and reloaded.
+# than dumped and reloaded. An external database (type unmanaged) is not
+# renamed at all: the operator reads its name and user from the secret.
+#
+# It will not run while the operator is upgrading postgres, or before it has.
+# That upgrade starts only from a running pod of the older StatefulSet, and this
+# deletes the StatefulSet, so migrating first would leave the operator to start
+# an empty database beside the real one.
 #
 # This is not the script that renames the operator's own objects. That is
 # rename-operator-objects.sh, and README.md says which you want.
@@ -28,9 +34,16 @@
 #   ./hack/migrate-awx-to-ascender.sh -n <namespace> <name> --apply    # performs it
 #   ./hack/migrate-awx-to-ascender.sh -n <namespace> <name> --rollback --state-dir <dir> --apply
 #
-# It prints the plan and changes nothing unless --apply is given.
+# --expect-pg-version <n>  the postgres major the operator runs (default 18)
+#
+# It prints the plan and changes nothing unless --apply is given. A finished
+# run writes <state-dir>/done.
 
 set -euo pipefail
+
+# The state directory holds a copy of the postgres secret, password included,
+# so everything this writes is for its owner alone, whatever the caller's umask.
+umask 077
 
 NAMESPACE=""
 NAME=""
@@ -41,6 +54,8 @@ RESUME=false
 NO_WAIT=false
 STATE_DIR=""
 WAIT_TIMEOUT=600
+# supported_pg_version in roles/installer/vars/main.yml. Keep the two together.
+EXPECT_PG_VERSION=18
 
 # Every kind the installer role creates. An object belongs to the deployment if
 # it carries an owner reference to the custom resource, so the set is discovered
@@ -48,7 +63,7 @@ WAIT_TIMEOUT=600
 KINDS="deployment,statefulset,service,ingress,configmap,secret,serviceaccount,role,rolebinding,cronjob,job,persistentvolumeclaim"
 
 usage() {
-    sed -n '3,28p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '3,40p' "$0" | sed 's/^# \{0,1\}//'
     exit "${1:-0}"
 }
 
@@ -66,6 +81,7 @@ while [ $# -gt 0 ]; do
         --no-wait)      NO_WAIT=true; shift ;;
         --state-dir)    STATE_DIR="$2"; shift 2 ;;
         --timeout)      WAIT_TIMEOUT="$2"; shift 2 ;;
+        --expect-pg-version) EXPECT_PG_VERSION="$2"; shift 2 ;;
         -h|--help)      usage 0 ;;
         -*)             die "unknown option $1" ;;
         *)              [ -z "$NAME" ] || die "give one name, got '$NAME' and '$1'"; NAME="$1"; shift ;;
@@ -106,7 +122,7 @@ fi
 
 [ -n "$STATE_DIR" ] || STATE_DIR="migrate-${NAMESPACE}-${NAME}-$(date +%Y%m%d%H%M%S)"
 
-PG_SECRET="${NAME}-postgres-configuration"
+PG_SECRET=""
 PG_POD=""
 
 
@@ -151,8 +167,40 @@ else
     log "  every deployment and statefulset in the namespace is ready"
 fi
 
-# The database is renamed in place, which means reaching into a postgres this
-# operator manages. A database someone else runs is theirs to rename.
+# A Deployment that wants zero replicas passes the check above, and zero is
+# where the operator holds web and task while it moves postgres to a new major.
+# It is also where this script leaves them, so a resumed run expects it.
+if ! $RESUME; then
+    ZEROED=""
+    for dep in "${NAME}-web" "${NAME}-task"; do
+        if [ "$($KC get deployment "$dep" -o jsonpath='{.spec.replicas}' 2>/dev/null || true)" = "0" ]; then
+            ZEROED="${ZEROED:+$ZEROED, }$dep"
+        fi
+    done
+    if [ -n "$ZEROED" ]; then
+        if $FORCE; then
+            log "  WARNING: $ZEROED scaled to zero, continuing because --force was given"
+        else
+            die "$ZEROED scaled to zero. The operator does that while it upgrades postgres, so wait for it to finish and bring them back, or pass --force if you scaled them yourself."
+        fi
+    fi
+fi
+
+# The operator reads the database from the secret the spec names in
+# postgres_configuration_secret, and only without one from
+# <name>-postgres-configuration, so this does the same. A resumed run asks the
+# saved spec, since the resource may already be gone.
+if $RESUME; then
+    SPEC_SECRET=$(python3 -c '
+import json, sys
+print((json.load(open(sys.argv[1])).get("spec") or {}).get("postgres_configuration_secret") or "")
+' "$STATE_DIR/source.json")
+else
+    SPEC_SECRET=$($KC get "$SRC_RES" "$NAME" -o jsonpath='{.spec.postgres_configuration_secret}')
+fi
+PG_SECRET="${SPEC_SECRET:-${NAME}-postgres-configuration}"
+log "  database configuration from secret $PG_SECRET"
+
 $KC get secret "$PG_SECRET" >/dev/null 2>&1 \
     || die "no secret $PG_SECRET in $NAMESPACE, so the database cannot be read"
 
@@ -167,15 +215,41 @@ EOF
 
 log "  database $PG_DB, user $PG_USER, type $PG_TYPE"
 
-if [ "$PG_TYPE" != "managed" ]; then
-    die "$PG_SECRET says type '$PG_TYPE'. This renames the database and its role in place, which it will only do to a postgres the operator manages. Rename '$PG_DB' and '$PG_USER' to '$DST_TYPE' yourself, update $PG_SECRET, and re-run with --resume."
-fi
+# The database is renamed in place, which means reaching into a postgres this
+# operator manages. One someone else runs keeps its names: the operator reads
+# them from the secret, so only the resource has to move.
+MANAGED=true
+[ "$PG_TYPE" = "managed" ] || MANAGED=false
 
-PG_POD="${NAME}-postgres-$($KC get statefulset -o name | sed -n "s|.*${NAME}-postgres-||p" | head -1)"
-$KC get pod "${PG_POD}-0" >/dev/null 2>&1 \
-    || die "could not find the postgres pod (looked for ${PG_POD}-0)"
-PG_POD="${PG_POD}-0"
-log "  postgres pod $PG_POD"
+PG_STS=""
+if $MANAGED; then
+    # <name>-postgres with no version is the oldest naming, which the operator
+    # still upgrades from and then deletes, so it counts as a postgres here too.
+    STSES=$($KC get statefulset -o name | sed -n "s|^statefulset.apps/\(${NAME}-postgres\(-[0-9][0-9]*\)\{0,1\}\)$|\1|p")
+    STS_COUNT=$(printf '%s\n' "$STSES" | grep -c . || true)
+
+    if [ "$STS_COUNT" -gt 1 ]; then
+        die "found $STS_COUNT postgres StatefulSets ($(printf '%s' "$STSES" | tr '\n' ' ')). That is a postgres upgrade still running, or the leftovers of one. Wait for the operator to remove the older one, then re-run."
+    elif [ "$STS_COUNT" -eq 1 ]; then
+        PG_STS="$STSES"
+        PG_VER="${PG_STS#"${NAME}-postgres"}"; PG_VER="${PG_VER#-}"
+        if [ "$PG_VER" != "$EXPECT_PG_VERSION" ]; then
+            die "$PG_STS is postgres ${PG_VER:-of the oldest, unversioned naming}, and the operator runs $EXPECT_PG_VERSION. It upgrades the database the next time it reconciles $SRC_KIND/$NAME, and only from a running pod of $PG_STS, which this script would delete. Wait for ${NAME}-postgres-$EXPECT_PG_VERSION to be ready and $PG_STS to be gone, then re-run.${PG_VER:+ If the operator really does run $PG_VER, pass --expect-pg-version $PG_VER.}"
+        fi
+        $KC get pod "${PG_STS}-0" >/dev/null 2>&1 \
+            || die "could not find the postgres pod (looked for ${PG_STS}-0)"
+        PG_POD="${PG_STS}-0"
+        log "  postgres pod $PG_POD"
+    elif $RESUME && [ "$PG_DB" = "$DST_TYPE" ] && [ "$PG_USER" = "$DST_TYPE" ]; then
+        # The run being resumed renamed the database and then deleted the
+        # StatefulSet, and the operator has not rebuilt it yet.
+        log "  no postgres StatefulSet yet, and $PG_SECRET already names $DST_TYPE, so the database is done"
+    else
+        die "no postgres StatefulSet named ${NAME}-postgres or ${NAME}-postgres-<version> in $NAMESPACE"
+    fi
+else
+    log "  $PG_SECRET says type '$PG_TYPE': the database keeps its name '$PG_DB' and user '$PG_USER', and only the resource moves"
+fi
 
 psql_super() { $KC exec "$PG_POD" -- psql -U postgres -v ON_ERROR_STOP=1 "$@"; }
 
@@ -219,8 +293,17 @@ for pod in json.load(sys.stdin)["items"]:
 
 fi
 
-# The three whose selector carries deployment_type, which cannot be changed.
-RECREATE="deployment/${NAME}-web deployment/${NAME}-task statefulset/${PG_POD%-0}"
+# The ones whose selector carries deployment_type, which cannot be changed. An
+# external database has no StatefulSet here, and a resumed run may find the
+# StatefulSet already gone.
+RECREATE="deployment/${NAME}-web deployment/${NAME}-task${PG_STS:+ statefulset/$PG_STS}"
+
+if $MANAGED; then
+    DB_PLAN="rename the database $PG_DB to $DST_TYPE and the role $PG_USER to $DST_TYPE,
+     then write both into $PG_SECRET"
+else
+    DB_PLAN="leave the external database alone: it stays $PG_DB, owned by $PG_USER"
+fi
 
 if ! $APPLY; then
     step "Plan"
@@ -228,8 +311,7 @@ if ! $APPLY; then
   1. save $SRC_KIND/$NAME, the inventory and the pod uids to $STATE_DIR
   2. scale ${NAME}-web and ${NAME}-task to zero, and wait for their pods to go
        the deployment stops serving here, and starts again at step 7
-  3. rename the database $PG_DB to $DST_TYPE and the role $PG_USER to $DST_TYPE,
-     then write both into $PG_SECRET
+  3. $DB_PLAN
   4. kubectl delete $SRC_RES $NAME --cascade=orphan
   5. delete the objects whose selector names the old deployment_type, which
      Kubernetes will not let anyone change in place:
@@ -240,7 +322,7 @@ $(printf '%s' "$RECREATE" | tr ' ' '\n' | sed 's/^/       /')
   8. repoint owner references, drop the leftover ${NAME}-${SRC_TYPE}-* configmaps
   9. verify nothing is left carrying $SRC_TYPE, and that the claim is the same one
 
-  The data is never copied: the claim is kept and the database is renamed.
+  The data is never copied: the claim is kept and the database is renamed in place.
   Re-run with --apply.
 PLAN
     exit 0
@@ -249,22 +331,63 @@ fi
 
 # --------------------------------------------------------------------- save --
 
+# A finished run's marker, cleared so that one stopped part way is never taken
+# for finished, including a rollback that reuses the directory.
+rm -f "$STATE_DIR/done"
+
 if $RESUME; then
     step "Reusing the state in $STATE_DIR"
+    # A directory saved by an earlier version, or under a looser umask.
+    chmod 700 "$STATE_DIR"
+    chmod 600 "$STATE_DIR"/*.json 2>/dev/null || true
 else
     step "Saving state to $STATE_DIR"
     mkdir -p "$STATE_DIR"
-    $KC get "$SRC_RES" "$NAME" -o json > "$STATE_DIR/source.json"
+    chmod 700 "$STATE_DIR"
+    # A fresh save may reuse the directory of an earlier run, such as a rollback
+    # reusing the forward migration's. Its source.json would still say there is a
+    # run to resume until the new one replaces it, so a save stopped before then
+    # would leave --resume working from that older snapshot. It goes first.
+    rm -f "$STATE_DIR/source.json" "$STATE_DIR/source.json.tmp"
+    # source.json is what says there is a run to resume, to this script and to
+    # the installer, so it appears last and whole: a run stopped before then
+    # leaves nothing that asks for --resume.
+    $KC get "$SRC_RES" "$NAME" -o json > "$STATE_DIR/source.json.tmp"
     $KC get secret "$PG_SECRET" -o json > "$STATE_DIR/postgres-configuration.json"
     printf '%s\n' "$INVENTORY" > "$STATE_DIR/inventory.txt"
     printf '%s\n' "$PODS" > "$STATE_DIR/pods.txt"
-    log "  wrote source.json, postgres-configuration.json, inventory.txt, pods.txt"
+    mv -f "$STATE_DIR/source.json.tmp" "$STATE_DIR/source.json"
+    log "  wrote postgres-configuration.json, inventory.txt, pods.txt, source.json"
 fi
 
+
+# A resumed run that finds $DST_KIND/$NAME already made is past the swap: the
+# apps were stopped, the database renamed and the secret rewritten before it was
+# created, and what runs now is the operator's rebuild. Stopping that again could
+# leave it stopped, since an operator with auto_upgrade false does not reinstall
+# workloads that exist, so this run goes straight to the steps after the swap.
+SWAPPED=false
+if $RESUME && $KC get "$DST_RES" "$NAME" >/dev/null 2>&1; then
+    SWAPPED=true
+fi
+
+if $SWAPPED; then
+    step "Skipping the stop and the rename, $DST_KIND/$NAME already exists and owns the rebuild"
+else   # ------------------------------------- up to the swap, not indented --
 
 # ------------------------------------------------------------ stop the apps --
 
 step "Stopping the web and task deployments"
+
+# The operator watches the Deployments it owns, so scaling one sets off a
+# reconcile that would put the replicas back, perhaps while the database is
+# being renamed. Zero in the resource keeps them at zero. The spec saved above
+# is the one the new resource is made from, so the real counts come back with it.
+if $KC get "$SRC_RES" "$NAME" >/dev/null 2>&1; then
+    $KC patch "$SRC_RES" "$NAME" --type=merge \
+        -p '{"spec":{"web_replicas":0,"task_replicas":0}}' >/dev/null
+    log "  set web_replicas and task_replicas to zero on $SRC_KIND/$NAME"
+fi
 
 for dep in "${NAME}-web" "${NAME}-task"; do
     if $KC get deployment "$dep" >/dev/null 2>&1; then
@@ -280,8 +403,14 @@ for _ in $(seq 1 60); do
     sleep 5
 done
 
-SESSIONS=$(psql_super -tAc "select count(*) from pg_stat_activity where datname='${PG_DB}'" | tr -d '[:space:]')
-if [ "${SESSIONS:-0}" != "0" ]; then
+if ! $MANAGED || [ -z "$PG_POD" ]; then
+    SESSIONS=0
+else
+    SESSIONS=$(psql_super -tAc "select count(*) from pg_stat_activity where datname='${PG_DB}'" | tr -d '[:space:]')
+fi
+if ! $MANAGED; then
+    log "  the database is external, so no sessions are checked"
+elif [ "${SESSIONS:-0}" != "0" ]; then
     if $FORCE; then
         log "  WARNING: $SESSIONS session(s) still on '$PG_DB', terminating them because --force was given"
         psql_super -c "select pg_terminate_backend(pid) from pg_stat_activity where datname='${PG_DB}' and pid <> pg_backend_pid()" >/dev/null
@@ -297,30 +426,57 @@ fi
 
 step "Renaming the database and its role"
 
-if [ "$PG_DB" = "$DST_TYPE" ] && [ "$PG_USER" = "$DST_TYPE" ]; then
+if ! $MANAGED; then
+    log "  external database, left as $PG_DB owned by $PG_USER"
+elif [ "$PG_DB" = "$DST_TYPE" ] && [ "$PG_USER" = "$DST_TYPE" ]; then
     log "  already named $DST_TYPE, nothing to rename"
 else
-    [ "$PG_DB" = "$DST_TYPE" ] || { psql_super -c "ALTER DATABASE \"${PG_DB}\" RENAME TO \"${DST_TYPE}\";" >/dev/null; log "  database $PG_DB -> $DST_TYPE"; }
-    [ "$PG_USER" = "$DST_TYPE" ] || { psql_super -c "ALTER ROLE \"${PG_USER}\" RENAME TO \"${DST_TYPE}\";" >/dev/null; log "  role $PG_USER -> $DST_TYPE"; }
+    # The secret is written after both renames, so a run stopped between them
+    # still names the old ones. Each rename asks the database what it has now.
+    pg_has() { [ "$(psql_super -tAc "select 1 from $1 where $2='$3'" | tr -d '[:space:]')" = "1" ]; }
+    rename_pg() {   # what, catalog, column, from, to
+        if [ "$4" = "$5" ]; then
+            return
+        elif pg_has "$2" "$3" "$5"; then
+            if pg_has "$2" "$3" "$4"; then
+                die "both the $1 $4 and the $1 $5 exist, so it is not clear which one holds the data. Remove the one that does not, then re-run."
+            fi
+            log "  $1 already renamed to $5"
+        elif pg_has "$2" "$3" "$4"; then
+            psql_super -c "ALTER $(printf '%s' "$1" | tr '[:lower:]' '[:upper:]') \"$4\" RENAME TO \"$5\";" >/dev/null
+            log "  $1 $4 -> $5"
+        else
+            die "neither the $1 $4 nor the $1 $5 exists in $PG_POD"
+        fi
+    }
+    rename_pg database pg_database datname "$PG_DB" "$DST_TYPE"
+    rename_pg role pg_roles rolname "$PG_USER" "$DST_TYPE"
 
-    # A role rename clears an md5 password, because the role name is its salt.
-    # scram-sha-256, which is the default here, is unaffected, so the password
-    # is only rewritten when it has to be.
-    ENC=$(psql_super -tAc "select case when rolpassword like 'md5%' then 'md5' else 'other' end from pg_authid where rolname='${DST_TYPE}'" | tr -d '[:space:]')
-    if [ "$ENC" = "md5" ] || [ -z "$ENC" ]; then
+    # A role rename clears an md5 password, because the role name is its salt:
+    # the role is left with no password at all. scram-sha-256, which is the
+    # default here, is unaffected, so the password is only rewritten when the
+    # role has none or still has an md5 one. Asking after the rename, rather
+    # than before, also catches a resumed run whose rename already cleared it.
+    ENC=$(psql_super -tAc "select case when rolpassword is null or rolpassword like 'md5%' then 'reset' else 'keep' end from pg_authid where rolname='${DST_TYPE}'" | tr -d '[:space:]')
+    if [ "$ENC" != "keep" ]; then
         PW=$($KC get secret "$PG_SECRET" -o jsonpath='{.data.password}' | base64 -d)
-        psql_super -c "ALTER ROLE \"${DST_TYPE}\" WITH PASSWORD '${PW}';" >/dev/null
-        log "  password rewritten, the old one was md5 salted with the old role name"
+        psql_super -c "ALTER ROLE \"${DST_TYPE}\" WITH PASSWORD '${PW//\'/\'\'}';" >/dev/null
+        log "  password rewritten from $PG_SECRET, the rename had cleared the md5 one"
     fi
 fi
 
-$KC patch secret "$PG_SECRET" --type=merge -p "$(python3 -c '
+if $MANAGED; then
+    $KC patch secret "$PG_SECRET" --type=merge -p "$(python3 -c '
 import base64, json, sys
 name = sys.argv[1]
 enc = lambda v: base64.b64encode(v.encode()).decode()
 print(json.dumps({"data": {"database": enc(name), "username": enc(name)}}))
 ' "$DST_TYPE")" >/dev/null
-log "  $PG_SECRET now says database $DST_TYPE, user $DST_TYPE"
+    log "  $PG_SECRET now says database $DST_TYPE, user $DST_TYPE"
+fi
+
+
+fi     # ------------------------------------------- end of: up to the swap --
 
 
 # --------------------------------------------------------- swap the resource --
@@ -333,15 +489,22 @@ else
     log "  $SRC_KIND/$NAME deleted, children orphaned"
 fi
 
-step "Removing what cannot be relabelled in place"
+# The removal below comes before $DST_KIND/$NAME is created, so finding it
+# means the removal is done, and what is there now is the operator's rebuild
+# under the new names. Removing that again would only stop it a second time.
+if $KC get "$DST_RES" "$NAME" >/dev/null 2>&1; then
+    step "Skipping the removal, $DST_KIND/$NAME already exists and owns the rebuild"
+else
+    step "Removing what cannot be relabelled in place"
 
-for ref in $RECREATE; do
-    if $KC get "$ref" >/dev/null 2>&1; then
-        $KC delete "$ref" --wait=true >/dev/null
-        log "  deleted $ref"
-    fi
-done
-log "  the volume claim was not touched: $($KC get pvc -o name | tr '\n' ' ')"
+    for ref in $RECREATE; do
+        if $KC get "$ref" >/dev/null 2>&1; then
+            $KC delete "$ref" --wait=true >/dev/null
+            log "  deleted $ref"
+        fi
+    done
+    log "  the volume claims were not touched: $($KC get pvc -o name | tr '\n' ' ')"
+fi
 
 step "Creating $DST_KIND/$NAME"
 
@@ -460,19 +623,29 @@ fi
 # operator rebuilds it, so the database is checked if it is there and reported
 # as pending if it is not. Either way it is not a reason to fail: the rename
 # happened before anything was deleted.
-if $KC get pod "$PG_POD" >/dev/null 2>&1; then
-    FOUND=$(psql_super -tAc "select datname from pg_database where datname='${DST_TYPE}'" 2>/dev/null | tr -d '[:space:]' || true)
-    if [ "$FOUND" = "$DST_TYPE" ]; then
-        log "  database $DST_TYPE is there"
-    else
-        log "  WARNING: no database named $DST_TYPE was found"
-    fi
+if ! $MANAGED; then
+    log "  the external database was not touched, and $PG_SECRET still names $PG_DB"
 else
-    log "  postgres is not running yet, so the database was not re-checked here."
-    log "  It was renamed to $DST_TYPE before anything was deleted, and $PG_SECRET says so."
+    # A resumed run may have found no StatefulSet at all. The operator names the
+    # one it rebuilds after its postgres version.
+    [ -n "$PG_POD" ] || PG_POD="${NAME}-postgres-${EXPECT_PG_VERSION}-0"
+    if $KC get pod "$PG_POD" >/dev/null 2>&1; then
+        FOUND=$(psql_super -tAc "select datname from pg_database where datname='${DST_TYPE}'" 2>/dev/null | tr -d '[:space:]' || true)
+        if [ "$FOUND" = "$DST_TYPE" ]; then
+            log "  database $DST_TYPE is there"
+        else
+            log "  WARNING: no database named $DST_TYPE was found"
+        fi
+    else
+        log "  postgres is not running yet, so the database was not re-checked here."
+        log "  It was renamed to $DST_TYPE before anything was deleted, and $PG_SECRET says so."
+    fi
 fi
 
 log "  volume claims: $($KC get pvc -o name | tr '\n' ' ')"
+
+# What the installer looks for to tell a finished move from one to resume.
+date -u +%Y-%m-%dT%H:%M:%SZ > "$STATE_DIR/done"
 
 step "Done"
 log "  $NAME is now kind $DST_KIND with $DST_TYPE naming. State kept in $STATE_DIR."
