@@ -2,8 +2,18 @@ apiVersion: v1
 entries:
   ascender-operator:
   - apiVersion: v2
+    appVersion: 25.7.0
+    created: "2026-12-09T19:22:31.919690298Z"
+    description: A Helm chart for the Ascender Operator
+    digest: baebe0bb1904114346a5589bae129224193e85e3878558009d4ae741230d0890
+    name: ascender-operator
+    type: application
+    urls:
+    - https://github.com/ctrliq/ascender-operator/releases/download/25.7.0/ascender-operator-25.7.0.tgz
+    version: 25.7.0
+  - apiVersion: v2
     appVersion: 25.6.3
-    created: "2026-10-27T23:40:49.315899789Z"
+    created: "2026-12-09T19:22:31.918459471Z"
     description: A Helm chart for the Ascender Operator
     digest: 46eb04cebc3f809527e6913b6b7be8bc078528c97bc52e89ffddf153e74e41bc
     name: ascender-operator
@@ -13,7 +23,7 @@ entries:
     version: 25.6.3
   - apiVersion: v2
     appVersion: 25.6.2
-    created: "2026-10-27T23:40:49.314964647Z"
+    created: "2026-12-09T19:22:31.91753994Z"
     description: A Helm chart for the Ascender Operator
     digest: e9f7706528205c30ddfe1e38d2e34584c6aa71bc9bccffb84cd4eb4e500ced44
     name: ascender-operator
@@ -23,7 +33,7 @@ entries:
     version: 25.6.2
   - apiVersion: v2
     appVersion: 25.6.1
-    created: "2026-10-27T23:40:49.314100778Z"
+    created: "2026-12-09T19:22:31.91671051Z"
     description: A Helm chart for the Ascender Operator
     digest: f0d1ced080d6e9ae0a2caccf1a7ceb3b860a26cc81e1d75541c951b70b79d942
     name: ascender-operator
@@ -31,4 +41,4 @@ entries:
     urls:
     - https://github.com/ctrliq/ascender-operator/releases/download/25.6.1/ascender-operator-25.6.1.tgz
     version: 25.6.1
-generated: "2026-10-27T23:40:49.312979977Z"
+generated: "2026-12-09T19:22:31.915654642Z"
