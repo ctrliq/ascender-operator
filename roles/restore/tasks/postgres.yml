@@ -148,6 +148,33 @@
 # the restored database: it applies what this version adds to the schema, and
 # refuses a dump taken before the Python application's last migrations, which
 # only that application can bring up to date.
+#
+# A Job that completed before the restore is still there until its TTL, under
+# the name the installer would give the next one, and would be taken as
+# having checked the restored database. Removing it has a new one run.
+- name: Find the migration Jobs that ran against the database before the restore
+  k8s_info:
+    api_version: batch/v1
+    kind: Job
+    namespace: '{{ ansible_operator_meta.namespace }}'
+    label_selectors:
+      - 'app.kubernetes.io/name={{ deployment_name }}-migration'
+  register: _previous_migration_jobs
+
+- name: Remove the migration Jobs that ran against the database before the restore
+  k8s:
+    state: absent
+    api_version: batch/v1
+    kind: Job
+    namespace: '{{ ansible_operator_meta.namespace }}'
+    name: '{{ item.metadata.name }}'
+    delete_options:
+      propagationPolicy: Foreground
+    wait: yes
+  loop: "{{ _previous_migration_jobs['resources'] }}"
+  loop_control:
+    label: '{{ item.metadata.name }}'
+
 - name: Have the installer check and migrate the restored database
   operator_sdk.util.k8s_status:
     api_version: '{{ api_version }}'
