@@ -100,9 +100,13 @@
         name: "{{ _migration_job_name }}"
       register: _existing_migration_job
 
-    # A Job's pod template cannot be changed and a failed Job does not start
-    # again, so one that gave up is replaced.
-    - name: Remove a migration Job that failed, so it can run again
+    # A Job's pod template cannot be changed and a finished Job does not start
+    # again, so one that finished is replaced: one that gave up, and one that
+    # completed for a configuration the deployment has since left and come
+    # back to (an execution environment changed and changed back within the
+    # TTL), whose commands have to run again. One still running, from a
+    # reconcile that stopped waiting for it, is waited for.
+    - name: Remove a migration Job that finished, so it can run again
       k8s:
         state: absent
         api_version: batch/v1
@@ -116,7 +120,7 @@
         - _existing_migration_job['resources'] | length > 0
         - >-
           _existing_migration_job['resources'][0]['status']['conditions'] | default([])
-          | selectattr('type', 'equalto', 'Failed') | selectattr('status', 'equalto', 'True') | list | length > 0
+          | selectattr('type', 'in', ['Failed', 'Complete']) | selectattr('status', 'equalto', 'True') | list | length > 0
 
     - name: Create kubernetes job to perform the migration
       k8s:
