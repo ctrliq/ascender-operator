@@ -24,8 +24,13 @@ spec:
   # other: during a rolling update both would be active, reconciling the same
   # deployments against different specs. Stopping the old pod before the new
   # one starts keeps it to one at a time.
+  #
+  # An operator Deployment applied before has the rollingUpdate field the API
+  # server defaulted for it, which an apply that only changes type keeps, and
+  # Recreate forbids. The null removes it.
   strategy:
     type: Recreate
+    rollingUpdate: null
   template:
     metadata:
       annotations:
