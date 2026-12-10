@@ -77,81 +77,97 @@
     resolvable_db_host: '{{ (awx_postgres_type == "managed") | ternary(awx_postgres_host + "." + ansible_operator_meta.namespace + ".svc", awx_postgres_host) }}'  # yamllint disable-line rule:line-length
   no_log: "{{ no_log }}"
 
-- name: Get the current resource task pod information.
-  k8s_info:
-    api_version: v1
-    kind: Pod
-    namespace: '{{ ansible_operator_meta.namespace }}'
-    label_selectors:
-      - "app.kubernetes.io/name={{ deployment_name }}-task"
-      - "app.kubernetes.io/managed-by={{ deployment_type }}-operator"
-      - "app.kubernetes.io/component={{ deployment_type }}"
-    field_selectors:
-      - status.phase=Running
-  register: awx_task_pod
-
-- name: Set the resource pod as a variable.
+# pg_dump holds a lock on the event tables for as long as it runs, and a job
+# that starts in a new hour needs that hour's partition of them, which cannot
+# be created under the lock. Creating the coming hours' partitions first lets
+# jobs keep running through the backup. The statement is the one the task
+# container runs when a job starts, so a partition made here is the one it
+# would have made.
+- name: Set the statement that precreates database partitions
   set_fact:
-    awx_task_pod: >-
-      {{ awx_task_pod['resources']
-         | rejectattr('metadata.deletionTimestamp', 'defined')
-         | sort(attribute='metadata.creationTimestamp')
-         | first | default({}) }}
+    precreate_partitions_sql: |
+      DO $precreate$
+      DECLARE
+        tbl text;
+        h integer;
+        s timestamp;
+      BEGIN
+        FOR h IN 0..{{ (precreate_partition_hours | int) - 1 }} LOOP
+          s := date_trunc('hour', timezone('UTC', now())) + make_interval(hours => h);
+          FOREACH tbl IN ARRAY ARRAY['main_jobevent', 'main_systemjobevent', 'main_projectupdateevent', 'main_inventoryupdateevent', 'main_adhoccommandevent'] LOOP
+            EXECUTE format('CREATE TABLE IF NOT EXISTS %I PARTITION OF %I FOR VALUES FROM (%L) TO (%L)',
+              tbl || '_' || to_char(s, 'YYYYMMDD_HH24'), tbl,
+              to_char(s, 'YYYY-MM-DD HH24:MI:SS') || '+00',
+              to_char(s + interval '1 hour', 'YYYY-MM-DD HH24:MI:SS') || '+00');
+          END LOOP;
+        END LOOP;
+      END
+      $precreate$;
+  when: precreate_partition_hours | int > 0
 
-- name: Set the resource pod name as a variable.
-  set_fact:
-    awx_task_pod_name: "{{ awx_task_pod['metadata']['name'] | default('') }}"
-
+# k8s_exec splits the command as a shell would and runs it without one, so
+# each value is quoted to arrive as one argument, whatever characters a
+# password or a name holds.
 - name: Precreate database partitions
   k8s_exec:
-    namespace: "{{ ansible_operator_meta.namespace }}"
-    pod: "{{ awx_task_pod_name }}"
-    container: "{{ deployment_name }}-task"
-    command: ascender-manage precreate_partitions --count='{{ precreate_partition_hours }}'
-  when: precreate_partition_hours > 0
-  register: result
-  changed_when: "'Created partitions for' in result.stdout"
+    namespace: "{{ backup_pvc_namespace }}"
+    pod: "{{ ansible_operator_meta.name }}-db-management"
+    container: "{{ ansible_operator_meta.name }}-db-management"
+    command: >-
+      env PGPASSWORD={{ awx_postgres_pass | string | quote }}
+      psql -v ON_ERROR_STOP=1
+      -h {{ resolvable_db_host | string | quote }}
+      -U {{ awx_postgres_user | string | quote }}
+      -d {{ awx_postgres_database | string | quote }}
+      -p {{ awx_postgres_port | string | quote }}
+      -c {{ precreate_partitions_sql | quote }}
+  when: precreate_partition_hours | int > 0
+  no_log: "{{ no_log }}"
+  changed_when: false
 
 - name: Set pg_dump command
   set_fact:
     pgdump: >-
       pg_dump --clean --create
-      -h {{ resolvable_db_host }}
-      -U {{ awx_postgres_user }}
-      -d {{ awx_postgres_database }}
-      -p {{ awx_postgres_port }}
+      -h {{ resolvable_db_host | string | quote }}
+      -U {{ awx_postgres_user | string | quote }}
+      -d {{ awx_postgres_database | string | quote }}
+      -p {{ awx_postgres_port | string | quote }}
       -F custom
       {{ use_db_compression | bool | ternary('', '-Z 0') }}
       {{ pg_dump_suffix }}
   no_log: "{{ no_log }}"
 
+# The script is passed to bash as one argument, and each value in it is
+# quoted for bash, so a password or a name holding quotes, spaces or $ reaches
+# pg_dump as it is. pg_dump_suffix is extra arguments, and is left as written.
 - name: Write pg_dump to backup on PVC
   k8s_exec:
     namespace: "{{ backup_pvc_namespace }}"
     pod: "{{ ansible_operator_meta.name }}-db-management"
     container: "{{ ansible_operator_meta.name }}-db-management"
-    command: |
-      bash -c "
+    command: "bash -c {{ _pg_dump_script | quote }}"
+  vars:
+    _pg_dump_script: |
       function end_keepalive {
         rc=$?
-        rm -f \"$1\"
+        rm -f "$1"
         kill $(cat /proc/$2/task/$2/children 2>/dev/null) 2>/dev/null || true
         wait $2 || true
         exit $rc
       }
-      keepalive_file=\"$(mktemp)\"
-      while [[ -f \"$keepalive_file\" ]]; do
+      keepalive_file="$(mktemp)"
+      while [[ -f "$keepalive_file" ]]; do
         echo 'Dumping data from database...'
         sleep 60
       done &
       keepalive_pid=$!
-      trap 'end_keepalive \"$keepalive_file\" \"$keepalive_pid\"' EXIT SIGINT SIGTERM
+      trap 'end_keepalive "$keepalive_file" "$keepalive_pid"' EXIT SIGINT SIGTERM
       echo keepalive_pid: $keepalive_pid
       set -e -o pipefail
-      PGPASSWORD='{{ awx_postgres_pass }}' {{ pgdump }} > {{ backup_dir }}/tower.db
+      PGPASSWORD={{ awx_postgres_pass | string | quote }} {{ pgdump }} > {{ (backup_dir ~ '/tower.db') | quote }}
       set +e +o pipefail
       echo 'Successful'
-      "
   register: data_migration
   no_log: "{{ no_log }}"
   failed_when: "'Successful' not in data_migration.stdout"

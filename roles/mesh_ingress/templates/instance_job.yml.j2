@@ -1,0 +1,139 @@
+# The mesh ingress is a node of the deployment, registered with the web
+# image's own commands. The image has no shell to run several in, so each is
+# a container: the ones before the last are init containers, which run one
+# after another and stop the Job at the first that fails.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: '{{ _instance_job_name }}'
+  namespace: '{{ ansible_operator_meta.namespace }}'
+  labels:
+    app.kubernetes.io/name: '{{ ansible_operator_meta.name }}'
+spec:
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: '{{ ansible_operator_meta.name }}-instance-job'
+    spec:
+{% if restricted_security_context | bool %}
+      securityContext:
+        runAsNonRoot: true
+{% if not is_openshift %}
+        runAsUser: 1000
+        fsGroup: 1000
+{% endif %}
+        seccompProfile:
+          type: RuntimeDefault
+{% endif %}
+{# The image is the deployment's, so the credentials to pull it may be the
+   deployment's too: its image_pull_secrets and the deprecated
+   image_pull_secret, beside the mesh ingress's own. #}
+{% set _pull_secrets = (image_pull_secrets
+     + (awx_spec.image_pull_secrets | default([], true))
+     + ([awx_spec.image_pull_secret] if awx_spec.image_pull_secret | default('', true) else []))
+   | unique | list %}
+{% if _pull_secrets | length > 0 %}
+      imagePullSecrets:
+{% for secret in _pull_secrets %}
+        - name: {{ secret }}
+{% endfor %}
+{% endif %}
+{# The deployment's own certificate authority, which its database may be
+   verified against: the commands read every certificate in
+   /etc/pki/tls/certs, as the web and task containers do. #}
+{% set _bundle_cacert_secret = awx_spec.bundle_cacert_secret | default('', true) %}
+{% for step in _instance_job_steps %}
+{% if loop.first and not loop.last %}
+      initContainers:
+{% endif %}
+{% if loop.last %}
+      containers:
+{% endif %}
+        - name: {{ step.name }}
+          image: '{{ _web_image }}'
+          imagePullPolicy: '{{ _image_pull_policy }}'
+{# As the deployment's own init containers and migration Job: a namespace
+   whose quota requires requests or limits refuses a pod without them, and
+   the finalizer waits on this one. #}
+          resources: {{ awx_spec.init_container_resource_requirements | default({'requests': {'cpu': '100m', 'memory': '128Mi'}}, true) | to_json }}
+{% if restricted_security_context | bool %}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+{% endif %}
+          args: {{ step.args | to_json }}
+          env:
+            - name: ASCENDER_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: '{{ deployment_name }}-app-credentials'
+                  key: database_url
+            - name: ASCENDER_SECRET_KEY_FILE
+              value: /etc/ascender/SECRET_KEY
+            - name: ASCENDER_SETTINGS_FILE
+              value: /etc/ascender/settings.json
+          volumeMounts:
+            - name: secret-key
+              mountPath: /etc/ascender/SECRET_KEY
+              subPath: SECRET_KEY
+              readOnly: true
+            - name: settings
+              mountPath: /etc/ascender/settings.json
+              subPath: settings.json
+              readOnly: true
+{% if _bundle_cacert_secret %}
+            - name: bundle-cacert
+              mountPath: /etc/pki/tls/certs/bundle-ca.crt
+              subPath: bundle-ca.crt
+              readOnly: true
+{% endif %}
+{% endfor %}
+      serviceAccountName: '{{ ansible_operator_meta.name }}'
+{# The deployment's database may be reachable only by a name its host aliases
+   give, as it is for its web and task pods and its migration Job. #}
+{% if awx_spec.host_aliases | default([], true) | length > 0 %}
+      hostAliases:
+{% for item in awx_spec.host_aliases %}
+      - ip: {{ item.ip }}
+        hostnames:
+{% for hostname in item.hostnames %}
+        - {{ hostname }}
+{% endfor %}
+{% endfor %}
+{% endif %}
+{% if node_selector %}
+      nodeSelector:
+        {{ node_selector | indent(width=8) }}
+{% endif %}
+{% if tolerations %}
+      tolerations:
+        {{ tolerations | indent(width=8) }}
+{% endif %}
+{% if affinity %}
+      affinity:
+        {{ affinity | to_nice_yaml | indent(width=8) }}
+{% endif %}
+      volumes:
+        - name: secret-key
+          secret:
+            secretName: '{{ _secret_key_secret_name }}'
+            items:
+              - key: secret_key
+                path: SECRET_KEY
+        - name: settings
+          secret:
+            secretName: '{{ deployment_name }}-app-credentials'
+            items:
+              - key: settings.json
+                path: settings.json
+{% if _bundle_cacert_secret %}
+        - name: bundle-cacert
+          secret:
+            secretName: '{{ _bundle_cacert_secret }}'
+            items:
+              - key: bundle-ca.crt
+                path: bundle-ca.crt
+{% endif %}
+      restartPolicy: Never

@@ -1,24 +1,52 @@
+# What has to be true of the database before the web and task containers
+# start: its schema is there (created in an empty database, checked against
+# the level this version needs in any other) and a new deployment has its
+# administrator, its execution environments and its preload data.
+#
+# Each step is one command of the web image, which has no shell to run
+# several in: the steps before the last are init containers, which run one
+# after another and stop the Job at the first that fails. Every step is safe
+# to repeat.
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: '{{ ansible_operator_meta.name }}-migration-{{ version }}'
+  name: '{{ _migration_job_name }}'
   namespace: '{{ ansible_operator_meta.namespace }}'
   labels:
+    app.kubernetes.io/name: '{{ ansible_operator_meta.name }}-migration'
     {{ lookup("template", "../common/templates/labels/common.yaml.j2")  | indent(width=4) | trim }}
     {{ lookup("template", "../common/templates/labels/version.yaml.j2") | indent(width=4) | trim }}
 spec:
-  ttlSecondsAfterFinished: {{ migration_job_ttl }}
+{# Kept a minute at least: the operator has to see the Job finished before
+   it is gone. #}
+  ttlSecondsAfterFinished: {{ [migration_job_ttl | int, 60] | max }}
   template:
     metadata:
       labels:
+        app.kubernetes.io/name: '{{ ansible_operator_meta.name }}-migration'
         {{ lookup("template", "../common/templates/labels/common.yaml.j2")  | indent(width=8) | trim }}
         {{ lookup("template", "../common/templates/labels/version.yaml.j2") | indent(width=8) | trim }}
+{% set _steps = [
+  {'name': 'migrate', 'args': ['migrate']},
+  {'name': 'create-admin', 'args': ['createsuperuser', '--username=' ~ admin_user, '--email=' ~ admin_email, '--if-missing'], 'admin': true},
+  {'name': 'register-execution-environments',
+   'args': ['register_default_execution_environments'] + (['--registry-url=$(EE_REGISTRY_URL)', '--registry-username=$(EE_REGISTRY_USERNAME)',
+            '--verify-ssl=' ~ _ee_pull_credentials_verify_ssl] if _ee_pull_credentials_secret_found | bool else []),
+   'registry': _ee_pull_credentials_secret_found | bool},
+] + ([{'name': 'create-preload-data', 'args': ['create_preload_data']}] if create_preload_data | bool else []) %}
     spec:
-{% if bundle_ca_crt %}
+{% for step in _steps %}
+{% if loop.first and not loop.last %}
       initContainers:
-        - name: init-bundle-ca-trust
-          image: '{{ _init_container_image }}'
+{% endif %}
+{% if loop.last %}
+      containers:
+{% endif %}
+        - name: {{ step.name }}
+          image: '{{ _image }}'
           imagePullPolicy: '{{ image_pull_policy }}'
+{# A namespace whose quota requires requests or limits refuses a pod without
+   them, and this Job comes before anything else is started. #}
           resources: {{ init_container_resource_requirements }}
 {% if restricted_security_context | bool %}
           securityContext:
@@ -27,57 +55,70 @@ spec:
               drop:
                 - ALL
 {% endif %}
-          command:
-            - /bin/sh
-            - -c
-            - |
-              mkdir -p /etc/pki/ca-trust/extracted/{java,pem,openssl,edk2}
-              update-ca-trust extract --output /etc/pki/ca-trust/extracted
+          args: {{ step.args | to_json }}
+          env:
+            - name: ASCENDER_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: '{{ ansible_operator_meta.name }}-app-credentials'
+                  key: database_url
+            - name: ASCENDER_SECRET_KEY_FILE
+              value: /etc/ascender/SECRET_KEY
+            - name: ASCENDER_SETTINGS_FILE
+              value: /etc/ascender/settings.json
+{% if step.admin | default(false) %}
+            - name: ASCENDER_SUPERUSER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: '{{ __admin_password_secret["resources"][0]["metadata"]["name"] }}'
+                  key: password
+{% endif %}
+{% if step.registry | default(false) %}
+            - name: EE_REGISTRY_URL
+              valueFrom:
+                secretKeyRef:
+                  name: '{{ ee_pull_credentials_secret }}'
+                  key: url
+            - name: EE_REGISTRY_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: '{{ ee_pull_credentials_secret }}'
+                  key: username
+            - name: ASCENDER_REGISTRY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: '{{ ee_pull_credentials_secret }}'
+                  key: password
+{% endif %}
           volumeMounts:
-            - name: "ca-trust-extracted"
-              mountPath: "/etc/pki/ca-trust/extracted"
+            - name: "{{ secret_key_secret_name }}"
+              mountPath: /etc/ascender/SECRET_KEY
+              subPath: SECRET_KEY
+              readOnly: true
+            - name: "{{ ansible_operator_meta.name }}-settings"
+              mountPath: /etc/ascender/settings.json
+              subPath: settings.json
+              readOnly: true
+{% if bundle_ca_crt %}
             - name: "{{ ansible_operator_meta.name }}-bundle-cacert"
-              mountPath: /etc/pki/ca-trust/source/anchors/bundle-ca.crt
+              mountPath: /etc/pki/tls/certs/bundle-ca.crt
               subPath: bundle-ca.crt
               readOnly: true
 {% endif %}
-      containers:
-        - name: "migration-job"
-          image: '{{ _image }}'
-{% if restricted_security_context | bool %}
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-                - ALL
-{% endif %}
-          command:
-            - ascender-manage
-            - migrate
-            - --noinput
-          volumeMounts:
-            - name: {{ ansible_operator_meta.name }}-application-credentials
-              mountPath: "/etc/tower/conf.d/credentials.py"
-              subPath: credentials.py
-              readOnly: true
-            - name: "{{ secret_key_secret_name }}"
-              mountPath: /etc/tower/SECRET_KEY
-              subPath: SECRET_KEY
-              readOnly: true
-            - name: {{ ansible_operator_meta.name }}-settings
-              mountPath: "/etc/tower/settings.py"
-              subPath: settings.py
-              readOnly: true
-            {{ lookup("template", "common/volume_mounts/extra_settings_files.yaml.j2")  | indent(width=12) | trim }}
-{% if bundle_ca_crt %}
-            - name: "ca-trust-extracted"
-              mountPath: "/etc/pki/ca-trust/extracted"
-{% endif %}
-{% if development_mode | bool %}
-            - name: awx-devel
-              mountPath: "/awx_devel"
-{% endif %}
+{% endfor %}
       serviceAccountName: '{{ ansible_operator_meta.name }}'
+{# The database may be reachable only by a name the deployment's host
+   aliases give, as it is for the web and task pods. #}
+{% if host_aliases is defined and host_aliases | length > 0 %}
+      hostAliases:
+{% for item in host_aliases %}
+      - ip: {{ item.ip }}
+        hostnames:
+{% for hostname in item.hostnames %}
+        - {{ hostname }}
+{% endfor %}
+{% endfor %}
+{% endif %}
 {% if image_pull_secret is defined %}
       imagePullSecrets:
         - name: {{ image_pull_secret }}
@@ -120,43 +161,25 @@ spec:
         {{ ({'runAsNonRoot': true, 'seccompProfile': {'type': 'RuntimeDefault'}} | combine({'runAsUser': 1000, 'fsGroup': 1000} if not is_openshift else {}) | combine(security_context_settings)) | to_nice_yaml | indent(8) }}
 {% endif %}
       volumes:
-        - name: "{{ ansible_operator_meta.name }}-application-credentials"
-          secret:
-            secretName: "{{ ansible_operator_meta.name }}-app-credentials"
-            items:
-              - key: credentials.py
-                path: 'credentials.py'
-              - key: ldap.py
-                path: 'ldap.py'
-              - key: execution_environments.py
-                path: 'execution_environments.py'
         - name: "{{ secret_key_secret_name }}"
           secret:
             secretName: '{{ secret_key_secret_name }}'
             items:
               - key: secret_key
                 path: SECRET_KEY
-        - name: {{ ansible_operator_meta.name }}-settings
-          configMap:
-            name: '{{ ansible_operator_meta.name }}-{{ deployment_type }}-configmap'
+        - name: "{{ ansible_operator_meta.name }}-settings"
+          secret:
+            secretName: "{{ ansible_operator_meta.name }}-app-credentials"
             items:
-              - key: settings
-                path: settings.py
-        {{ lookup("template", "common/volumes/extra_settings_files.yaml.j2")  | indent(width=8) | trim }}
+              - key: settings.json
+                path: settings.json
 {% if bundle_ca_crt %}
-        - name: "ca-trust-extracted"
-          emptyDir: {}
         - name: "{{ ansible_operator_meta.name }}-bundle-cacert"
           secret:
             secretName: "{{ bundle_cacert_secret }}"
             items:
               - key: bundle-ca.crt
                 path: 'bundle-ca.crt'
-{% endif %}
-{% if development_mode | bool %}
-        - name: awx-devel
-          hostPath:
-            path: /awx_devel
 {% endif %}
       dnsPolicy: ClusterFirst
       restartPolicy: Never

@@ -29,7 +29,6 @@ spec:
       annotations:
         kubectl.kubernetes.io/default-container: '{{ ansible_operator_meta.name }}-web'
 {% for template in [
-    "configmaps/config",
     "secrets/app_credentials",
     "storage/persistent",
   ] %}
@@ -51,17 +50,6 @@ spec:
         {{ annotations | indent(width=8) }}
 {% endif %}
     spec:
-{% if (restricted_security_context | bool) or (uwsgi_listen_queue_size is defined and uwsgi_listen_queue_size|int > 128) %}
-      securityContext:
-{% if restricted_security_context | bool %}
-        {{ ({'runAsNonRoot': true, 'seccompProfile': {'type': 'RuntimeDefault'}} | combine({'runAsUser': 1000, 'fsGroup': 1000} if not is_openshift else {}) | combine(security_context_settings)) | to_nice_yaml | indent(8) }}
-{% endif %}
-{% if uwsgi_listen_queue_size is defined and uwsgi_listen_queue_size|int > 128 %}
-        sysctls:
-        - name: net.core.somaxconn
-          value: "{{ uwsgi_listen_queue_size }}"
-{% endif %}
-{% endif %}
       serviceAccountName: '{{ ansible_operator_meta.name }}'
 {% if image_pull_secret is defined %}
       imagePullSecrets:
@@ -85,32 +73,8 @@ spec:
 {% if control_plane_priority_class is defined %}
       priorityClassName: '{{ control_plane_priority_class }}'
 {% endif %}
+{% if init_container_extra_commands or (projects_persistence|bool and is_k8s|bool and not (restricted_security_context | bool)) %}
       initContainers:
-{% if bundle_ca_crt  %}
-        - name: init-bundle-ca-trust
-          image: '{{ _init_container_image }}'
-          imagePullPolicy: '{{ image_pull_policy }}'
-          resources: {{ init_container_resource_requirements }}
-{% if restricted_security_context | bool %}
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-                - ALL
-{% endif %}
-          command:
-            - /bin/sh
-            - -c
-            - |
-              mkdir -p /etc/pki/ca-trust/extracted/{java,pem,openssl,edk2}
-              update-ca-trust extract --output /etc/pki/ca-trust/extracted
-          volumeMounts:
-            - name: "ca-trust-extracted"
-              mountPath: "/etc/pki/ca-trust/extracted"
-            - name: "{{ ansible_operator_meta.name }}-bundle-cacert"
-              mountPath: /etc/pki/ca-trust/source/anchors/bundle-ca.crt
-              subPath: bundle-ca.crt
-              readOnly: true
 {% endif %}
 {% if init_container_extra_commands %}
         - name: init
@@ -129,13 +93,9 @@ spec:
             - -c
             - |
               {{ init_container_extra_commands | indent(width=14) }}
+{% if init_container_extra_volume_mounts %}
           volumeMounts:
-{% if bundle_ca_crt  %}
-            - name: "ca-trust-extracted"
-              mountPath: "/etc/pki/ca-trust/extracted"
-{% endif %}
-{% if init_container_extra_volume_mounts -%}
-            {{ init_container_extra_volume_mounts | indent(width=12, first=True) }}
+            {{ init_container_extra_volume_mounts | indent(width=12) }}
 {% endif %}
 {% endif %}
 {% if projects_persistence|bool and is_k8s|bool and not (restricted_security_context | bool) %}
@@ -159,34 +119,6 @@ spec:
               mountPath: "/var/lib/ascender/projects"
 {% endif %}
       containers:
-        - image: '{{ _redis_image }}'
-          imagePullPolicy: '{{ image_pull_policy }}'
-          name: redis
-{% if (restricted_security_context | bool) or (redis_capabilities is defined and redis_capabilities) %}
-          securityContext:
-{% if restricted_security_context | bool %}
-            allowPrivilegeEscalation: false
-{% endif %}
-            capabilities:
-{% if restricted_security_context | bool %}
-              drop:
-                - ALL
-{% endif %}
-{% if redis_capabilities is defined and redis_capabilities %}
-              add: {{ redis_capabilities }}
-{% endif %}
-{% endif %}
-          args: ["valkey-server", "/etc/valkey.conf"]
-          volumeMounts:
-            - name: {{ ansible_operator_meta.name }}-redis-config
-              mountPath: "/etc/valkey.conf"
-              subPath: valkey.conf
-              readOnly: true
-            - name: {{ ansible_operator_meta.name }}-redis-socket
-              mountPath: "/var/run/valkey"
-            - name: "{{ ansible_operator_meta.name }}-redis-data"
-              mountPath: "/data"
-          resources: {{ redis_resource_requirements }}
         - image: '{{ _image }}'
           name: '{{ ansible_operator_meta.name }}-web'
           imagePullPolicy: '{{ image_pull_policy }}'
@@ -203,19 +135,17 @@ spec:
 {% if web_args %}
           args: {{ web_args }}
 {% endif %}
+{# Behind a passthrough Route the web container serves HTTPS itself, with
+   the Route's certificate, on the port the Route sends to. #}
+{% set _web_tls = ingress_type | lower == 'route' and route_tls_termination_mechanism | lower == 'passthrough' %}
+{% set _web_port = 8053 if _web_tls else 8052 %}
           ports:
-            - containerPort: 8052
-{% if ingress_type | lower == 'route' and route_tls_termination_mechanism | lower == 'passthrough' %}
-            - containerPort: 8053
-{% endif %}
+            - containerPort: {{ _web_port }}
+              name: {{ 'https' if _web_tls else 'http' }}
 {% if web_liveness_period|int > 0 %}
           livenessProbe:
-            exec:
-              command:
-                - sh
-                - -c
-                - |
-                  (exit $(/usr/bin/supervisorctl -c /etc/supervisord_web.conf status | grep -vc RUNNING))
+            tcpSocket:
+              port: {{ _web_port }}
             initialDelaySeconds: {{ web_liveness_initial_delay }}
             periodSeconds: {{ web_liveness_period }}
             failureThreshold: {{ web_liveness_failure_threshold }}
@@ -225,62 +155,43 @@ spec:
           readinessProbe:
             httpGet:
               path: /api/v2/ping/
-              scheme: HTTP
-              port: 8052
+              scheme: {{ 'HTTPS' if _web_tls else 'HTTP' }}
+              port: {{ _web_port }}
             initialDelaySeconds: {{ web_readiness_initial_delay }}
             periodSeconds: {{ web_readiness_period }}
             failureThreshold: {{ web_readiness_failure_threshold }}
             timeoutSeconds: {{ web_readiness_timeout }}
 {% endif %}
           volumeMounts:
-{% if bundle_ca_crt %}
-            - name: "ca-trust-extracted"
-              mountPath: "/etc/pki/ca-trust/extracted"
+            - name: "{{ secret_key_secret_name }}"
+              mountPath: /etc/ascender/SECRET_KEY
+              subPath: SECRET_KEY
+              readOnly: true
+            - name: "{{ ansible_operator_meta.name }}-settings"
+              mountPath: /etc/ascender/settings.json
+              subPath: settings.json
+              readOnly: true
+{% if _web_tls %}
+            - name: "{{ ansible_operator_meta.name }}-web-tls"
+              mountPath: /etc/ascender/tls
+              readOnly: true
 {% endif %}
-            - name: "{{ ansible_operator_meta.name }}-application-credentials"
-              mountPath: "/etc/tower/conf.d/execution_environments.py"
-              subPath: execution_environments.py
-              readOnly: true
-            - name: "{{ ansible_operator_meta.name }}-application-credentials"
-              mountPath: "/etc/tower/conf.d/credentials.py"
-              subPath: credentials.py
-              readOnly: true
-            - name: "{{ ansible_operator_meta.name }}-application-credentials"
-              mountPath: "/etc/tower/conf.d/ldap.py"
-              subPath: ldap.py
-              readOnly: true
-{% if ingress_type | lower == 'route' and route_tls_termination_mechanism | lower == 'passthrough' %}
-            - name: "{{ ansible_operator_meta.name }}-nginx-certs"
-              mountPath: "/etc/nginx/pki"
+{# The web process reads every certificate in /etc/pki/tls/certs beside the
+   system bundle, so a private certificate authority is a file there. #}
+{% if bundle_ca_crt %}
+            - name: "{{ ansible_operator_meta.name }}-bundle-cacert"
+              mountPath: /etc/pki/tls/certs/bundle-ca.crt
+              subPath: bundle-ca.crt
               readOnly: true
 {% endif %}
 {% if ldap_cacert_ca_crt %}
             - name: "{{ ansible_operator_meta.name }}-ldap-cacert"
-              mountPath: /etc/openldap/certs/ldap-ca.crt
+              mountPath: /etc/pki/tls/certs/ldap-ca.crt
               subPath: ldap-ca.crt
               readOnly: true
 {% endif %}
-            - name: "{{ secret_key_secret_name }}"
-              mountPath: /etc/tower/SECRET_KEY
-              subPath: SECRET_KEY
-              readOnly: true
-            - name: {{ ansible_operator_meta.name }}-settings
-              mountPath: /etc/tower/settings.py
-              subPath: settings.py
-              readOnly: true
-            {{ lookup("template", "common/volume_mounts/extra_settings_files.yaml.j2")  | indent(width=12) | trim }}
-            - name: {{ ansible_operator_meta.name }}-nginx-conf
-              mountPath: /etc/nginx/nginx.conf
-              subPath: nginx.conf
-              readOnly: true
-            - name: {{ ansible_operator_meta.name }}-redis-socket
-              mountPath: "/var/run/valkey"
-            - name: rsyslog-socket
-              mountPath: "/var/run/awx-rsyslog"
-{% if projects_persistence|bool %}
-            - name: "{{ ansible_operator_meta.name }}-projects"
-              mountPath: "/var/lib/ascender/projects"
-{% endif %}
+{# The install bundle of an execution or hop node is signed by the mesh CA and
+   carries the work signing public key (ASCENDER_RECEPTOR_DIR, /etc/receptor). #}
             - name: "{{ ansible_operator_meta.name }}-receptor-ca"
               mountPath: "/etc/receptor/tls/ca/mesh-CA.crt"
               subPath: "tls.crt"
@@ -293,20 +204,44 @@ spec:
               mountPath: "/etc/receptor/work_public_key.pem"
               subPath: "work-public-key.pem"
               readOnly: true
+{# The external log queue spools under /var/lib/ascender and refused records
+   go to /var/log/ascender/rsyslog.err; both must be writable by whatever uid
+   the pod runs as. #}
+            - name: {{ ansible_operator_meta.name }}-web-data
+              mountPath: /var/lib/ascender
             - name: {{ ansible_operator_meta.name }}-web-log
-              mountPath: /var/log/tower
-{% if development_mode | bool %}
-            - name: awx-devel
-              mountPath: "/awx_devel"
+              mountPath: /var/log/ascender
+{% if projects_persistence|bool %}
+            - name: "{{ ansible_operator_meta.name }}-projects"
+              mountPath: "/var/lib/ascender/projects"
 {% endif %}
 {% if web_extra_volume_mounts -%}
             {{ web_extra_volume_mounts | indent(width=12, first=True) }}
 {% endif %}
           env:
-            - name: AWX_COMPONENT
-              value: "web"
-            - name: SUPERVISOR_CONFIG_PATH
-              value: "/etc/supervisord_web.conf"
+            - name: ASCENDER_LISTEN
+              value: ":{{ _web_port }}"
+{% if _web_tls %}
+            - name: ASCENDER_TLS_CERT_FILE
+              value: /etc/ascender/tls/tls.crt
+            - name: ASCENDER_TLS_KEY_FILE
+              value: /etc/ascender/tls/tls.key
+{% endif %}
+            - name: ASCENDER_SETTINGS_FILE
+              value: /etc/ascender/settings.json
+            - name: ASCENDER_MODE
+              value: "production"
+            - name: ASCENDER_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: '{{ ansible_operator_meta.name }}-app-credentials'
+                  key: database_url
+            - name: ASCENDER_SECRET_KEY_FILE
+              value: /etc/ascender/SECRET_KEY
+            - name: ASCENDER_PROJECTS_ROOT
+              value: /var/lib/ascender/projects
+            - name: ASCENDER_SESSION_COOKIE_SECURE
+              value: "{{ (session_cookie_secure | bool) | ternary('true', 'false') }}"
             - name: MY_POD_NAMESPACE
               valueFrom:
                 fieldRef:
@@ -315,72 +250,10 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
-            - name: AWX_MOUNT_PATH
-              value: "{{ ingress_path }}"
-{% if development_mode | bool %}
-            - name: AWX_KUBE_DEVEL
-              value: "1"
-{% endif %}
 {% if web_extra_env -%}
             {{ web_extra_env | indent(width=12, first=True) }}
 {% endif %}
           resources: {{ web_resource_requirements }}
-        - image: '{{ _image }}'
-          name: '{{ ansible_operator_meta.name }}-rsyslog'
-{% if restricted_security_context | bool %}
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-                - ALL
-{% endif %}
-{% if rsyslog_command %}
-          command: {{ rsyslog_command }}
-{% endif %}
-{% if rsyslog_args %}
-          args: {{ rsyslog_args }}
-{% endif %}
-          imagePullPolicy: '{{ image_pull_policy }}'
-          volumeMounts:
-            - name: "{{ ansible_operator_meta.name }}-application-credentials"
-              mountPath: "/etc/tower/conf.d/credentials.py"
-              subPath: credentials.py
-              readOnly: true
-            - name: "{{ secret_key_secret_name }}"
-              mountPath: /etc/tower/SECRET_KEY
-              subPath: SECRET_KEY
-              readOnly: true
-            - name: {{ ansible_operator_meta.name }}-settings
-              mountPath: "/etc/tower/settings.py"
-              subPath: settings.py
-              readOnly: true
-            {{ lookup("template", "common/volume_mounts/extra_settings_files.yaml.j2")  | indent(width=12) | trim }}
-            - name: {{ ansible_operator_meta.name }}-redis-socket
-              mountPath: "/var/run/valkey"
-            - name: rsyslog-socket
-              mountPath: "/var/run/awx-rsyslog"
-{% if bundle_ca_crt  %}
-            - name: "ca-trust-extracted"
-              mountPath: "/etc/pki/ca-trust/extracted"
-{% endif %}
-{% if development_mode | bool %}
-            - name: awx-devel
-              mountPath: "/awx_devel"
-{% endif %}
-{% if rsyslog_extra_volume_mounts -%}
-            {{ rsyslog_extra_volume_mounts | indent(width=12, first=True) }}
-{% endif %}
-          env:
-            - name: SUPERVISOR_CONFIG_PATH
-              value: "/etc/supervisord_rsyslog.conf"
-{% if development_mode | bool %}
-            - name: AWX_KUBE_DEVEL
-              value: "1"
-{% endif %}
-{% if rsyslog_extra_env -%}
-            {{ rsyslog_extra_env | indent(width=12, first=True) }}
-{% endif %}
-          resources: {{ rsyslog_resource_requirements }}
 {% if web_node_selector %}
       nodeSelector:
         {{ web_node_selector | indent(width=8) }}
@@ -409,7 +282,10 @@ spec:
       affinity:
         {{ affinity | to_nice_yaml | indent(width=8) }}
 {% endif %}
-{% if (security_context_settings|length) and not (restricted_security_context | bool) %}
+{% if restricted_security_context | bool %}
+      securityContext:
+        {{ ({'runAsNonRoot': true, 'seccompProfile': {'type': 'RuntimeDefault'}} | combine({'runAsUser': 1000, 'fsGroup': 1000} if not is_openshift else {}) | combine(security_context_settings)) | to_nice_yaml | indent(8) }}
+{% elif security_context_settings|length %}
       securityContext:
         {{ security_context_settings | to_nice_yaml | indent(8) }}
 {% endif %}
@@ -421,24 +297,12 @@ spec:
           secret:
             secretName: "{{ ansible_operator_meta.name }}-receptor-work-signing"
 {% if bundle_ca_crt %}
-        - name: "ca-trust-extracted"
-          emptyDir: {}
         - name: "{{ ansible_operator_meta.name }}-bundle-cacert"
           secret:
             secretName: "{{ bundle_cacert_secret }}"
             items:
               - key: bundle-ca.crt
                 path: 'bundle-ca.crt'
-{% endif %}
-{% if ingress_type | lower == 'route' and route_tls_termination_mechanism | lower == 'passthrough' %}
-        - name: "{{ ansible_operator_meta.name }}-nginx-certs"
-          secret:
-            secretName: "{{ route_tls_secret }}"
-            items:
-              - key: tls.key
-                path: 'web.key'
-              - key: tls.crt
-                path: 'web.crt'
 {% endif %}
 {% if ldap_cacert_ca_crt %}
         - name: "{{ ansible_operator_meta.name }}-ldap-cacert"
@@ -448,57 +312,32 @@ spec:
               - key: ldap-ca.crt
                 path: 'ldap-ca.crt'
 {% endif %}
-        - name: "{{ ansible_operator_meta.name }}-application-credentials"
-          secret:
-            secretName: "{{ ansible_operator_meta.name }}-app-credentials"
-            items:
-              - key: credentials.py
-                path: 'credentials.py'
-              - key: ldap.py
-                path: 'ldap.py'
-              - key: execution_environments.py
-                path: 'execution_environments.py'
         - name: "{{ secret_key_secret_name }}"
           secret:
             secretName: '{{ secret_key_secret_name }}'
             items:
               - key: secret_key
                 path: SECRET_KEY
-        - name: {{ ansible_operator_meta.name }}-settings
-          configMap:
-            name: '{{ ansible_operator_meta.name }}-{{ deployment_type }}-configmap'
+        - name: "{{ ansible_operator_meta.name }}-settings"
+          secret:
+            secretName: "{{ ansible_operator_meta.name }}-app-credentials"
             items:
-              - key: settings
-                path: settings.py
-        - name: {{ ansible_operator_meta.name }}-nginx-conf
-          configMap:
-            name: '{{ ansible_operator_meta.name }}-{{ deployment_type }}-configmap'
+              - key: settings.json
+                path: settings.json
+{% if ingress_type | lower == 'route' and route_tls_termination_mechanism | lower == 'passthrough' %}
+        - name: "{{ ansible_operator_meta.name }}-web-tls"
+          secret:
+            secretName: "{{ route_tls_secret }}"
             items:
-              - key: nginx_conf
-                path: nginx.conf
-        - name: {{ ansible_operator_meta.name }}-redis-config
-          configMap:
-            name: {{ ansible_operator_meta.name }}-{{ deployment_type }}-configmap
-            items:
-              - key: valkey_conf
-                path: valkey.conf
-        {{ lookup("template", "common/volumes/extra_settings_files.yaml.j2")  | indent(width=8) | trim }}
-        - name: {{ ansible_operator_meta.name }}-redis-socket
-          emptyDir: {}
-        - name: {{ ansible_operator_meta.name }}-redis-data
-          emptyDir: {}
-        - name: rsyslog-socket
-          emptyDir: {}
-        - name: receptor-socket
+              - key: tls.key
+                path: tls.key
+              - key: tls.crt
+                path: tls.crt
+{% endif %}
+        - name: {{ ansible_operator_meta.name }}-web-data
           emptyDir: {}
         - name: {{ ansible_operator_meta.name }}-web-log
           emptyDir: {}
-        - name: {{ ansible_operator_meta.name }}-receptor-config
-          configMap:
-            name: '{{ ansible_operator_meta.name }}-{{ deployment_type }}-configmap'
-            items:
-              - key: receptor_conf
-                path: receptor.conf
 {% if projects_persistence|bool %}
         - name: "{{ ansible_operator_meta.name }}-projects"
           persistentVolumeClaim:
@@ -507,11 +346,6 @@ spec:
 {% else %}
             claimName: '{{ ansible_operator_meta.name }}-projects-claim'
 {% endif %}
-{% endif %}
-{% if development_mode | bool %}
-        - name: awx-devel
-          hostPath:
-            path: /awx_devel
 {% endif %}
 {% if extra_volumes -%}
         {{ extra_volumes | indent(width=8, first=True) }}

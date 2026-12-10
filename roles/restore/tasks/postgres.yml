@@ -76,32 +76,45 @@
   set_fact:
     pg_restore: >-
       pg_restore --clean --if-exists --no-owner --no-acl
-      -U {{ awx_postgres_user }}
-      -h {{ resolvable_db_host }}
-      -d {{ awx_postgres_database }}
-      -p {{ awx_postgres_port }}
+      -U {{ awx_postgres_user | string | quote }}
+      -h {{ resolvable_db_host | string | quote }}
+      -d {{ awx_postgres_database | string | quote }}
+      -p {{ awx_postgres_port | string | quote }}
   no_log: "{{ no_log }}"
 
+# Each value is quoted for bash, and the database and the user are quoted as
+# SQL identifiers, so DROP and CREATE name exactly the database pg_restore
+# connects to, whatever characters the names or the password hold.
 - name: Force drop and create database if force_drop_db is true
   block:
+    - name: Set the database and its owner as SQL identifiers
+      set_fact:
+        _sql_database: >-
+          "{{ awx_postgres_database | string | replace('"', '""') }}"
+        _sql_owner: >-
+          "{{ awx_postgres_user | string | replace('"', '""') }}"
+      no_log: "{{ no_log }}"
+
     - name: Set drop db command
       set_fact:
         pg_drop_db: >-
-          echo 'DROP DATABASE {{ awx_postgres_database }} WITH (FORCE);' | PGPASSWORD='{{ awx_postgres_pass }}' psql
-          -U {{ awx_postgres_user }}
-          -h {{ resolvable_db_host }}
+          PGPASSWORD={{ awx_postgres_pass | string | quote }} psql
+          -U {{ awx_postgres_user | string | quote }}
+          -h {{ resolvable_db_host | string | quote }}
           -d postgres
-          -p {{ awx_postgres_port }} ;
+          -p {{ awx_postgres_port | string | quote }}
+          -c {{ ('DROP DATABASE ' ~ _sql_database ~ ' WITH (FORCE);') | quote }} ;
       no_log: "{{ no_log }}"
 
     - name: Set create db command
       set_fact:
         pg_create_db: >-
-          echo 'CREATE DATABASE {{ awx_postgres_database }} WITH OWNER = {{ awx_postgres_user }};' | PGPASSWORD='{{ awx_postgres_pass }}' psql
-          -U {{ awx_postgres_user }}
-          -h {{ resolvable_db_host }}
+          PGPASSWORD={{ awx_postgres_pass | string | quote }} psql
+          -U {{ awx_postgres_user | string | quote }}
+          -h {{ resolvable_db_host | string | quote }}
           -d postgres
-          -p {{ awx_postgres_port }} ;
+          -p {{ awx_postgres_port | string | quote }}
+          -c {{ ('CREATE DATABASE ' ~ _sql_database ~ ' WITH OWNER = ' ~ _sql_owner ~ ';') | quote }} ;
       no_log: "{{ no_log }}"
 
     - name: Set complete pg restore command
@@ -111,34 +124,77 @@
           {{ pg_create_db }}
   when: force_drop_db
 
+# The script is passed to bash as one argument, and each value in it quoted
+# for bash.
 - name: Restore database dump to the new postgresql container
   k8s_exec:
     namespace: "{{ backup_pvc_namespace }}"
     pod: "{{ ansible_operator_meta.name }}-db-management"
     container: "{{ ansible_operator_meta.name }}-db-management"
-    command: |
-      bash -c "
+    command: "bash -c {{ _pg_restore_script | quote }}"
+  vars:
+    _pg_restore_script: |
       function end_keepalive {
         rc=$?
-        rm -f \"$1\"
+        rm -f "$1"
         kill $(cat /proc/$2/task/$2/children 2>/dev/null) 2>/dev/null || true
         wait $2 || true
         exit $rc
       }
-      keepalive_file=\"$(mktemp)\"
-      while [[ -f \"$keepalive_file\" ]]; do
+      keepalive_file="$(mktemp)"
+      while [[ -f "$keepalive_file" ]]; do
         echo 'Migrating data from old database...'
         sleep 60
       done &
       keepalive_pid=$!
-      trap 'end_keepalive \"$keepalive_file\" \"$keepalive_pid\"' EXIT SIGINT SIGTERM
+      trap 'end_keepalive "$keepalive_file" "$keepalive_pid"' EXIT SIGINT SIGTERM
       echo keepalive_pid: $keepalive_pid
       set -e -o pipefail
-      {{ pg_drop_create }}
-      cat {{ backup_dir }}/tower.db | PGPASSWORD='{{ awx_postgres_pass }}' {{ pg_restore }}
+      {{ pg_drop_create | default('') }}
+      cat {{ (backup_dir ~ '/tower.db') | quote }} | PGPASSWORD={{ awx_postgres_pass | string | quote }} {{ pg_restore }}
       PG_RC=$?
       set +e +o pipefail
       exit $PG_RC
-      "
   register: data_migration
   no_log: "{{ no_log }}"
+
+# The installer runs the migration Job when the deployment's status does not
+# name the one that last completed, so forgetting it here has the Job look at
+# the restored database: it applies what this version adds to the schema, and
+# refuses a dump taken before the Python application's last migrations, which
+# only that application can bring up to date.
+#
+# A Job that completed before the restore is still there until its TTL, under
+# the name the installer would give the next one, and would be taken as
+# having checked the restored database. Removing it has a new one run.
+- name: Find the migration Jobs that ran against the database before the restore
+  k8s_info:
+    api_version: batch/v1
+    kind: Job
+    namespace: '{{ ansible_operator_meta.namespace }}'
+    label_selectors:
+      - 'app.kubernetes.io/name={{ deployment_name }}-migration'
+  register: _previous_migration_jobs
+
+- name: Remove the migration Jobs that ran against the database before the restore
+  k8s:
+    state: absent
+    api_version: batch/v1
+    kind: Job
+    namespace: '{{ ansible_operator_meta.namespace }}'
+    name: '{{ item.metadata.name }}'
+    delete_options:
+      propagationPolicy: Foreground
+    wait: yes
+  loop: "{{ _previous_migration_jobs['resources'] }}"
+  loop_control:
+    label: '{{ item.metadata.name }}'
+
+- name: Have the installer check and migrate the restored database
+  operator_sdk.util.k8s_status:
+    api_version: '{{ api_version }}'
+    kind: '{{ deployment_kind }}'
+    name: '{{ deployment_name }}'
+    namespace: '{{ ansible_operator_meta.namespace }}'
+    status:
+      migrationJobKey: ''

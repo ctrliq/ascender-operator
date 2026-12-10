@@ -29,7 +29,6 @@ spec:
         kubectl.kubernetes.io/default-container: '{{ ansible_operator_meta.name }}-task'
 {% for template in [
     "configmaps/config",
-    "configmaps/pre_stop_scripts",
     "secrets/app_credentials",
     "storage/persistent",
   ] %}
@@ -37,8 +36,6 @@ spec:
 {% endfor %}
 {% for secret in [
     "bundle_cacert",
-    "route_tls",
-    "ldap_cacert",
     "secret_key",
     "receptor_ca",
     "receptor_work_signing",
@@ -100,43 +97,6 @@ spec:
               mountPath: /etc/pki/ca-trust/source/anchors/bundle-ca.crt
               subPath: bundle-ca.crt
               readOnly: true
-{% endif %}
-        - name: init-database
-          image: '{{ _image }}'
-          imagePullPolicy: '{{ image_pull_policy }}'
-          resources: {{ init_container_resource_requirements }}
-{% if restricted_security_context | bool %}
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-                - ALL
-{% endif %}
-          command:
-            - /bin/sh
-            - -c
-            - wait-for-migrations
-          volumeMounts:
-            - name: {{ ansible_operator_meta.name }}-application-credentials
-              mountPath: "/etc/tower/conf.d/credentials.py"
-              subPath: credentials.py
-              readOnly: true
-            - name: "{{ secret_key_secret_name }}"
-              mountPath: /etc/tower/SECRET_KEY
-              subPath: SECRET_KEY
-              readOnly: true
-            - name: {{ ansible_operator_meta.name }}-settings
-              mountPath: "/etc/tower/settings.py"
-              subPath: settings.py
-              readOnly: true
-            {{ lookup("template", "common/volume_mounts/extra_settings_files.yaml.j2")  | indent(width=12) | trim }}
-{% if bundle_ca_crt  %}
-            - name: "ca-trust-extracted"
-              mountPath: "/etc/pki/ca-trust/extracted"
-{% endif %}
-{% if development_mode | bool %}
-            - name: awx-devel
-              mountPath: "/awx_devel"
 {% endif %}
         - name: init-receptor
           image: '{{ _init_container_image }}'
@@ -215,52 +175,7 @@ spec:
               mountPath: "/var/lib/ascender/projects"
 {% endif %}
       containers:
-        - image: '{{ _redis_image }}'
-          imagePullPolicy: '{{ image_pull_policy }}'
-          name: redis
-{% if (restricted_security_context | bool) or (redis_capabilities is defined and redis_capabilities) %}
-          securityContext:
-{% if restricted_security_context | bool %}
-            allowPrivilegeEscalation: false
-{% endif %}
-            capabilities:
-{% if restricted_security_context | bool %}
-              drop:
-                - ALL
-{% endif %}
-{% if redis_capabilities is defined and redis_capabilities %}
-              add: {{ redis_capabilities }}
-{% endif %}
-{% endif %}
-          args: ["valkey-server", "/etc/valkey.conf"]
-          volumeMounts:
-            - name: {{ ansible_operator_meta.name }}-redis-config
-              mountPath: "/etc/valkey.conf"
-              subPath: valkey.conf
-              readOnly: true
-            - name: {{ ansible_operator_meta.name }}-redis-socket
-              mountPath: "/var/run/valkey"
-            - name: "{{ ansible_operator_meta.name }}-redis-data"
-              mountPath: "/data"
-{% if termination_grace_period_seconds is defined %}
-            - name: pre-stop-data
-              mountPath: /var/lib/pre-stop
-            - name: pre-stop-scripts
-              mountPath: /var/lib/pre-stop/scripts
-          lifecycle:
-            preStop:
-              exec:
-                command:
-                - sh
-                - -c
-                # Additional sleep to let awx-task container terminate first
-                # and avoid awx-task->valkey connection loss stack trace
-                - >
-                  /var/lib/pre-stop/scripts/termination-waiter
-                  && sleep 2
-{% endif %}
-          resources: {{ redis_resource_requirements }}
-        - image: '{{ _image }}'
+        - image: '{{ _task_image }}'
           name: '{{ ansible_operator_meta.name }}-task'
           imagePullPolicy: '{{ image_pull_policy }}'
 {% if task_privileged == true %}
@@ -279,24 +194,11 @@ spec:
 {% if task_args %}
           args: {{ task_args }}
 {% endif %}
-{% if task_liveness_period|int > 0 %}
-          livenessProbe:
-            exec:
-              command:
-                - sh
-                - -c
-                - |
-                  (exit $(/usr/bin/supervisorctl -c /etc/supervisord_task.conf status | grep -vc RUNNING))
-            initialDelaySeconds: {{ task_liveness_initial_delay }}
-            periodSeconds: {{ task_liveness_period }}
-            failureThreshold: {{ task_liveness_failure_threshold }}
-            timeoutSeconds: {{ task_liveness_timeout }}
-{% endif %}
 {% if task_readiness_period|int > 0 %}
           readinessProbe:
             exec:
               command:
-                - /usr/bin/ascender-manage
+                - /usr/bin/ascender-task
                 - check_instance_ready
             initialDelaySeconds: {{ task_readiness_initial_delay }}
             periodSeconds: {{ task_readiness_period }}
@@ -304,35 +206,34 @@ spec:
             timeoutSeconds: {{ task_readiness_timeout }}
 {% endif %}
           volumeMounts:
+            - name: "{{ secret_key_secret_name }}"
+              mountPath: /etc/ascender/SECRET_KEY
+              subPath: SECRET_KEY
+              readOnly: true
+            - name: "{{ ansible_operator_meta.name }}-settings"
+              mountPath: /etc/ascender/settings.json
+              subPath: settings.json
+              readOnly: true
+{# The task process reads every certificate in /etc/pki/tls/certs beside the
+   system bundle; git reads the extracted trust store. #}
 {% if bundle_ca_crt %}
+            - name: "{{ ansible_operator_meta.name }}-bundle-cacert"
+              mountPath: /etc/pki/tls/certs/bundle-ca.crt
+              subPath: bundle-ca.crt
+              readOnly: true
             - name: "ca-trust-extracted"
               mountPath: "/etc/pki/ca-trust/extracted"
 {% endif %}
-            - name: "{{ ansible_operator_meta.name }}-application-credentials"
-              mountPath: "/etc/tower/conf.d/execution_environments.py"
-              subPath: execution_environments.py
-              readOnly: true
-            - name: "{{ ansible_operator_meta.name }}-application-credentials"
-              mountPath: "/etc/tower/conf.d/credentials.py"
-              subPath: credentials.py
-              readOnly: true
-            - name: "{{ ansible_operator_meta.name }}-application-credentials"
-              mountPath: "/etc/tower/conf.d/ldap.py"
-              subPath: ldap.py
-              readOnly: true
-            - name: "{{ secret_key_secret_name }}"
-              mountPath: /etc/tower/SECRET_KEY
-              subPath: SECRET_KEY
-              readOnly: true
-            - name: {{ ansible_operator_meta.name }}-settings
-              mountPath: /etc/tower/settings.py
-              subPath: settings.py
-              readOnly: true
-            {{ lookup("template", "common/volume_mounts/extra_settings_files.yaml.j2")  | indent(width=12) | trim }}
-            - name: {{ ansible_operator_meta.name }}-redis-socket
-              mountPath: "/var/run/valkey"
-            - name: rsyslog-socket
-              mountPath: "/var/run/awx-rsyslog"
+{# Job status files, the callback plugin cache and the external log queue's
+   spool live under /var/lib/ascender, which must be writable by whatever uid
+   the pod runs as. #}
+            - name: {{ ansible_operator_meta.name }}-task-data
+              mountPath: /var/lib/ascender
+            - name: {{ ansible_operator_meta.name }}-task-log
+              mountPath: /var/log/ascender
+{# The receptor sidecar writes the first receptor.conf here and listens on
+   the control socket. The task process reads the file to find the socket,
+   and rewrites it with the peers the database says the node has. #}
             - name: "{{ ansible_operator_meta.name }}-receptor-config"
               mountPath: "/etc/receptor/"
             - name: "{{ ansible_operator_meta.name }}-receptor-work-signing"
@@ -343,32 +244,45 @@ spec:
               mountPath: "/var/run/receptor"
             - name: "{{ ansible_operator_meta.name }}-projects"
               mountPath: "/var/lib/ascender/projects"
-{% if development_mode | bool %}
-            - name: awx-devel
-              mountPath: "/awx_devel"
-{% endif %}
 {% if task_extra_volume_mounts -%}
             {{ task_extra_volume_mounts | indent(width=12, first=True) }}
 {% endif %}
-{% if termination_grace_period_seconds is defined %}
-            - name: pre-stop-data
-              mountPath: /var/lib/pre-stop
-            - name: pre-stop-scripts
-              mountPath: /var/lib/pre-stop/scripts
-          lifecycle:
-            preStop:
-              exec:
-                command:
-                - bash
-                - /var/lib/pre-stop/scripts/termination-master
-{% endif %}
           env:
-            - name: AWX_COMPONENT
-              value: "task"
-            - name: SUPERVISOR_CONFIG_PATH
-              value: "/etc/supervisord_task.conf"
-            - name: AWX_SKIP_MIGRATIONS
-              value: "1"
+            - name: ASCENDER_MODE
+              value: "production"
+            - name: ASCENDER_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: '{{ ansible_operator_meta.name }}-app-credentials'
+                  key: database_url
+            - name: ASCENDER_SECRET_KEY_FILE
+              value: /etc/ascender/SECRET_KEY
+            - name: ASCENDER_SETTINGS_FILE
+              value: /etc/ascender/settings.json
+            - name: ASCENDER_PROJECTS_ROOT
+              value: /var/lib/ascender/projects
+            - name: ASCENDER_JOBOUTPUT_ROOT
+              value: /var/lib/ascender/job_status
+{# As the Python task pods were: a control node controls jobs, which run in
+   the default container group's pods, and has its project updates run by
+   the receptor sidecar below, in the control plane execution environment. #}
+            - name: ASCENDER_NODE_TYPE
+              value: "control"
+            - name: ASCENDER_RECEPTOR_CONFIG
+              value: /etc/receptor/receptor.conf
+{# A stopping task process detaches from, re-queues or stops its jobs within
+   this many seconds; the pod's grace period below leaves it room to. #}
+            - name: ASCENDER_SHUTDOWN_TIMEOUT
+              value: "{{ _task_shutdown_timeout }}"
+{% if "limits" in task_resource_requirements and "memory" in task_resource_requirements["limits"] %}
+{# The node's capacity is computed from the pod's limits, not the host's. #}
+            - name: SYSTEM_TASK_ABS_MEM
+              value: '{{ task_resource_requirements["limits"]["memory"] }}'
+{% endif %}
+{% if "limits" in task_resource_requirements and "cpu" in task_resource_requirements["limits"] %}
+            - name: SYSTEM_TASK_ABS_CPU
+              value: '{{ task_resource_requirements["limits"]["cpu"] }}'
+{% endif %}
             - name: MY_POD_UID
               valueFrom:
                 fieldRef:
@@ -381,10 +295,6 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
-{% if development_mode | bool %}
-            - name: AWX_KUBE_DEVEL
-              value: "1"
-{% endif %}
 {% if task_extra_env -%}
             {{ task_extra_env | indent(width=12, first=True) }}
 {% endif %}
@@ -436,95 +346,9 @@ spec:
 {% if ee_extra_volume_mounts -%}
             {{ ee_extra_volume_mounts | indent(width=12, first=True) }}
 {% endif %}
-{% if termination_grace_period_seconds is defined %}
-            - name: pre-stop-data
-              mountPath: /var/lib/pre-stop
-            - name: pre-stop-scripts
-              mountPath: /var/lib/pre-stop/scripts
-          lifecycle:
-            preStop:
-              exec:
-                command:
-                - bash
-                - /var/lib/pre-stop/scripts/termination-waiter
-{% endif %}
+{% if ee_extra_env %}
           env:
-{% if development_mode | bool %}
-            - name: SDB_NOTIFY_HOST
-              valueFrom:
-                fieldRef:
-                  fieldPath: status.podIP
-{% endif %}
-{% if ee_extra_env -%}
-            {{ ee_extra_env | indent(width=12, first=True) }}
-{% endif %}
-        - image: '{{ _image }}'
-          name: '{{ ansible_operator_meta.name }}-rsyslog'
-{% if restricted_security_context | bool %}
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-                - ALL
-{% endif %}
-{% if rsyslog_command %}
-          command: {{ rsyslog_command }}
-{% endif %}
-{% if rsyslog_args %}
-          args: {{ rsyslog_args }}
-{% endif %}
-          imagePullPolicy: '{{ image_pull_policy }}'
-          resources: {{ rsyslog_resource_requirements }}
-          volumeMounts:
-            - name: "{{ ansible_operator_meta.name }}-application-credentials"
-              mountPath: "/etc/tower/conf.d/credentials.py"
-              subPath: credentials.py
-              readOnly: true
-            - name: "{{ secret_key_secret_name }}"
-              mountPath: /etc/tower/SECRET_KEY
-              subPath: SECRET_KEY
-              readOnly: true
-            - name: {{ ansible_operator_meta.name }}-settings
-              mountPath: "/etc/tower/settings.py"
-              subPath: settings.py
-              readOnly: true
-            {{ lookup("template", "common/volume_mounts/extra_settings_files.yaml.j2")  | indent(width=12) | trim }}
-            - name: {{ ansible_operator_meta.name }}-redis-socket
-              mountPath: "/var/run/valkey"
-            - name: rsyslog-socket
-              mountPath: "/var/run/awx-rsyslog"
-{% if bundle_ca_crt  %}
-            - name: "ca-trust-extracted"
-              mountPath: "/etc/pki/ca-trust/extracted"
-{% endif %}
-{% if development_mode | bool %}
-            - name: awx-devel
-              mountPath: "/awx_devel"
-{% endif %}
-{% if rsyslog_extra_volume_mounts -%}
-            {{ rsyslog_extra_volume_mounts | indent(width=12, first=True) }}
-{% endif %}
-{% if termination_grace_period_seconds is defined %}
-            - name: pre-stop-data
-              mountPath: /var/lib/pre-stop
-            - name: pre-stop-scripts
-              mountPath: /var/lib/pre-stop/scripts
-          lifecycle:
-            preStop:
-              exec:
-                command:
-                - bash
-                - /var/lib/pre-stop/scripts/termination-waiter
-{% endif %}
-          env:
-            - name: SUPERVISOR_CONFIG_PATH
-              value: "/etc/supervisord_rsyslog.conf"
-{% if development_mode | bool %}
-            - name: AWX_KUBE_DEVEL
-              value: "1"
-{% endif %}
-{% if rsyslog_extra_env -%}
-            {{ rsyslog_extra_env | indent(width=12, first=True) }}
+            {{ ee_extra_env | indent(width=12) }}
 {% endif %}
 {% if task_node_selector %}
       nodeSelector:
@@ -567,9 +391,7 @@ spec:
 {% endif %}
 {% endif %}
 {% endif %}
-{% if termination_grace_period_seconds is defined %}
-      terminationGracePeriodSeconds: {{ termination_grace_period_seconds }}
-{% endif %}
+      terminationGracePeriodSeconds: {{ _task_termination_grace_period }}
       volumes:
 {% if bundle_ca_crt %}
         - name: "ca-trust-extracted"
@@ -581,42 +403,6 @@ spec:
               - key: bundle-ca.crt
                 path: 'bundle-ca.crt'
 {% endif %}
-{% if ingress_type | lower == 'route' and route_tls_termination_mechanism | lower == 'passthrough' %}
-        - name: "{{ ansible_operator_meta.name }}-nginx-certs"
-          secret:
-            secretName: "{{ route_tls_secret }}"
-            items:
-              - key: tls.key
-                path: 'web.key'
-              - key: tls.crt
-                path: 'web.crt'
-{% endif %}
-{% if ldap_cacert_ca_crt %}
-        - name: "{{ ansible_operator_meta.name }}-ldap-cacert"
-          secret:
-            secretName: "{{ ldap_cacert_secret }}"
-            items:
-              - key: ldap-ca.crt
-                path: 'ldap-ca.crt'
-{% endif %}
-{% if termination_grace_period_seconds is defined %}
-        - name: pre-stop-data
-          emptyDir: {}
-        - name: pre-stop-scripts
-          configMap:
-            name: '{{ ansible_operator_meta.name }}-{{ deployment_type }}-pre-stop-scripts'
-            defaultMode: 0775
-{% endif %}
-        - name: "{{ ansible_operator_meta.name }}-application-credentials"
-          secret:
-            secretName: "{{ ansible_operator_meta.name }}-app-credentials"
-            items:
-              - key: credentials.py
-                path: 'credentials.py'
-              - key: ldap.py
-                path: 'ldap.py'
-              - key: execution_environments.py
-                path: 'execution_environments.py'
         - name: "{{ ansible_operator_meta.name }}-receptor-tls"
           emptyDir: {}
         - name: "{{ ansible_operator_meta.name }}-receptor-ca"
@@ -631,30 +417,15 @@ spec:
             items:
               - key: secret_key
                 path: SECRET_KEY
-        - name: {{ ansible_operator_meta.name }}-settings
-          configMap:
-            name: '{{ ansible_operator_meta.name }}-{{ deployment_type }}-configmap'
+        - name: "{{ ansible_operator_meta.name }}-settings"
+          secret:
+            secretName: "{{ ansible_operator_meta.name }}-app-credentials"
             items:
-              - key: settings
-                path: settings.py
-        - name: {{ ansible_operator_meta.name }}-nginx-conf
-          configMap:
-            name: '{{ ansible_operator_meta.name }}-{{ deployment_type }}-configmap'
-            items:
-              - key: nginx_conf
-                path: nginx.conf
-        - name: {{ ansible_operator_meta.name }}-redis-config
-          configMap:
-            name: {{ ansible_operator_meta.name }}-{{ deployment_type }}-configmap
-            items:
-              - key: valkey_conf
-                path: valkey.conf
-        {{ lookup("template", "common/volumes/extra_settings_files.yaml.j2")  | indent(width=8) | trim }}
-        - name: {{ ansible_operator_meta.name }}-redis-socket
+              - key: settings.json
+                path: settings.json
+        - name: {{ ansible_operator_meta.name }}-task-data
           emptyDir: {}
-        - name: {{ ansible_operator_meta.name }}-redis-data
-          emptyDir: {}
-        - name: rsyslog-socket
+        - name: {{ ansible_operator_meta.name }}-task-log
           emptyDir: {}
         - name: receptor-socket
           emptyDir: {}
@@ -676,11 +447,6 @@ spec:
 {% endif %}
 {% else %}
           emptyDir: {}
-{% endif %}
-{% if development_mode | bool %}
-        - name: awx-devel
-          hostPath:
-            path: /awx_devel
 {% endif %}
 {% if extra_volumes -%}
         {{ extra_volumes | indent(width=8, first=True) }}

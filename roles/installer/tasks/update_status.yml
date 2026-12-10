@@ -26,15 +26,6 @@
     status:
       postgresConfigurationSecret: "{{ pg_config['resources'][0]['metadata']['name'] }}"
 
-- name: Update broadcast websocket status
-  operator_sdk.util.k8s_status:
-    api_version: '{{ api_version }}'
-    kind: "{{ kind }}"
-    name: "{{ ansible_operator_meta.name }}"
-    namespace: "{{ ansible_operator_meta.namespace }}"
-    status:
-      broadcastWebsocketSecret: "{{ __broadcast_websocket_secret['resources'][0]['metadata']['name'] }}"
-
 - name: Update secret key status
   operator_sdk.util.k8s_status:
     api_version: '{{ api_version }}'
@@ -44,16 +35,33 @@
     status:
       secretKeySecret: "{{ secret_key_secret_name }}"
 
+# The web image has no shell to run a command in; the version it reports is
+# what its ping endpoint answers, which needs no login. A pod that is not
+# answering yet, or one the operator cannot reach, leaves the status as it was
+# until a later reconcile.
+#
+# Behind a passthrough Route the web container serves HTTPS only, on 8053, as
+# its readiness probe knows. Its certificate is the Route's, which does not
+# name the pod's address, so it is not verified for this one unauthenticated
+# read.
 - name: Retrieve instance version
-  k8s_exec:
-    namespace: "{{ ansible_operator_meta.namespace }}"
-    pod: "{{ awx_web_pod_name }}"
-    container: "{{ ansible_operator_meta.name }}-web"
-    command: >-
-      bash -c "ascender-manage --version"
+  uri:
+    # yamllint disable-line rule:line-length
+    url: "{{ 'https' if (_web_tls | bool) else 'http' }}://{{ ('[' ~ awx_web_pod['status']['podIP'] ~ ']') if ':' in awx_web_pod['status']['podIP'] else awx_web_pod['status']['podIP'] }}:{{ 8053 if (_web_tls | bool) else 8052 }}/api/v2/ping/"
+    validate_certs: "{{ not (_web_tls | bool) }}"
+    return_content: true
+    timeout: 5
+  vars:
+    _web_tls: "{{ ingress_type | lower == 'route' and route_tls_termination_mechanism | lower == 'passthrough' }}"
   register: instance_version
+  until: instance_version.status | default(0) == 200
+  retries: 12
+  delay: 5
   changed_when: false
-  when: awx_web_pod_name != ''
+  ignore_errors: true
+  when:
+    - awx_web_pod_name != ''
+    - awx_web_pod['status']['podIP'] | default('') | length > 0
 
 - name: Update version status
   operator_sdk.util.k8s_status:
@@ -62,8 +70,11 @@
     name: "{{ ansible_operator_meta.name }}"
     namespace: "{{ ansible_operator_meta.namespace }}"
     status:
-      version: "{{ instance_version.stdout | trim }}"
-  when: instance_version is not skipped
+      version: "{{ instance_version.json.version | trim }}"
+  when:
+    - instance_version is not skipped
+    - instance_version is not failed
+    - instance_version.json.version | default('') | length > 0
 
 - name: Update image status
   operator_sdk.util.k8s_status:
@@ -72,7 +83,7 @@
     name: "{{ ansible_operator_meta.name }}"
     namespace: "{{ ansible_operator_meta.namespace }}"
     status:
-      image: "{{ _custom_image | default(lookup('env', 'RELATED_IMAGE_AWX')) | default(_default_image, true) }}"
+      image: "{{ _image }}"
 
 - block:
     - name: Retrieve route URL

@@ -24,16 +24,6 @@
   set_fact:
     awx_web_pod_name: "{{ awx_web_pod['metadata']['name'] | default('') }}"
 
-- name: Set user provided control plane ee image
-  set_fact:
-    _custom_control_plane_ee_image: "{{ control_plane_ee_image }}"
-  when:
-    - control_plane_ee_image | default([]) | length
-
-- name: Set Control Plane EE image URL
-  set_fact:
-    _control_plane_ee_image: "{{ _custom_control_plane_ee_image | default(lookup('env', 'RELATED_IMAGE_CONTROL_PLANE_EE')) | default(_control_plane_ee_image, true) }}"
-
 - name: Check for Receptor CA Secret
   k8s_info:
     kind: Secret
@@ -200,14 +190,25 @@
         - "{{ _receptor_work_signing_public_key_file.path }}"
   when: not receptor_work_signing['resources'] | default([]) | length
 
+# The Python pods mount keys of the ConfigMap and the app-credentials Secret
+# that the web and task containers have no use for (settings, nginx_conf,
+# valkey_conf, credentials.py and others). Until those pods have been
+# replaced, which waits for the migration Job, the two are patched rather
+# than applied: the new keys are added and the old ones kept, so a Python pod
+# that restarts meanwhile still starts. The first apply after the cutover
+# removes the old keys, which are still in the last applied configuration.
+- name: Note whether the deployment still runs the Python containers
+  set_fact:
+    # yamllint disable-line rule:line-length
+    _python_deployed: "{{ ((awx_web_deployment['resources'] | default([])) + (awx_task_deployment['resources'] | default([]))) | map(attribute='spec.template.spec.containers') | flatten | map(attribute='name') | select('equalto', 'redis') | list | length > 0 }}"
+
 - name: Apply Resources
   k8s:
-    apply: yes
+    apply: "{{ not ((_python_deployed | bool) and item in ['configmaps/config', 'secrets/app_credentials']) }}"
     definition: "{{ lookup('template', item + '.yaml.j2') }}"
     wait: yes
   loop:
     - 'configmaps/config'
-    - 'configmaps/pre_stop_scripts'
     - 'secrets/app_credentials'
     - 'rbac/service_account'
     - 'storage/persistent'
@@ -215,53 +216,108 @@
     - 'networking/ingress'
   no_log: "{{ no_log }}"
 
-- name: Set default awx app image
+# The schema is migrated first, while whatever runs now keeps serving: a
+# migration Job that cannot run (an image that cannot be pulled, a database
+# that refuses it) then stops the reconcile with the deployment as it was.
+#
+# Something before it may already have stopped the deployments: a change to
+# the managed database's StatefulSet (an operator upgrade changes its labels)
+# or a PostgreSQL upgrade, each of which records the replicas it stopped
+# (scale_down_deployment.yml). A migration that is refused puts those back,
+# rather than leave what ran before offline until the migration succeeds.
+- name: Migrate database to the latest schema
+  block:
+    - name: Run the migration Job
+      include_tasks: migrate_schema.yml
+
+  rescue:
+    - name: Find the deployments stopped before the migration
+      k8s_info:
+        api_version: apps/v1
+        kind: Deployment
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        label_selectors:
+          - 'app.kubernetes.io/part-of={{ ansible_operator_meta.name }}'
+          - 'app.kubernetes.io/managed-by={{ deployment_type }}-operator'
+          - 'app.kubernetes.io/component={{ deployment_type }}'
+      register: _stopped_deployments
+
+    - name: Start the deployments stopped before the migration again
+      kubernetes.core.k8s_scale:
+        api_version: apps/v1
+        kind: Deployment
+        name: "{{ item.metadata.name }}"
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        replicas: "{{ item.metadata.annotations['ascender.ansible.com/replicas-before-scale-down'] | int }}"
+        wait: no
+      loop: "{{ _stopped_deployments['resources'] }}"
+      loop_control:
+        label: "{{ item.metadata.name }}"
+      when:
+        - "'ascender.ansible.com/replicas-before-scale-down' in (item.metadata.annotations | default({}))"
+        - item.metadata.annotations['ascender.ansible.com/replicas-before-scale-down'] | int > 0
+
+    - name: Remove the record of the replicas of the deployments started again
+      kubernetes.core.k8s:
+        state: patched
+        api_version: apps/v1
+        kind: Deployment
+        name: "{{ item.metadata.name }}"
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        definition:
+          metadata:
+            annotations:
+              ascender.ansible.com/replicas-before-scale-down: null
+      loop: "{{ _stopped_deployments['resources'] }}"
+      loop_control:
+        label: "{{ item.metadata.name }}"
+      when: "'ascender.ansible.com/replicas-before-scale-down' in (item.metadata.annotations | default({}))"
+
+    - name: Stop here, as the migration has not completed
+      fail:
+        msg: "{{ ansible_failed_result.msg | default('The migration Job has not completed.') }}"
+
+# A deployment this operator has not rolled yet still runs the Python
+# containers, recognisable by their Valkey sidecar. The two generations must
+# never run side by side: each would dispatch jobs its own way against one
+# database, and a rolling update overlaps them. So the old pods are stopped
+# before the new ones are started, their replicas recorded as any scale down
+# records them.
+- name: Start with no deployment known to run the Python containers
   set_fact:
-    _default_image: "{{ _image }}:{{ _image_version }}"
+    _legacy_running: []
 
-- name: Set user provided awx app image
+- name: Note the deployments that still run the Python containers
   set_fact:
-    _custom_image: "{{ image }}:{{ image_version }}"
-  when:
-    - image | default([]) | length
-    - image_version is defined or image_version != ''
+    _legacy_running: "{{ _legacy_running + [item.metadata.name] }}"
+  loop: "{{ (awx_web_deployment['resources'] | default([])) + (awx_task_deployment['resources'] | default([])) }}"
+  loop_control:
+    label: "{{ item.metadata.name }}"
+  when: "'redis' in (item.spec.template.spec.containers | map(attribute='name') | list)"
 
-- name: Set AWX app image URL
-  set_fact:
-    _image: "{{ _custom_image | default(lookup('env', 'RELATED_IMAGE_AWX')) | default(_default_image, true) }}"
+- name: Stop the Python containers before starting their replacements
+  include_tasks: scale_down_deployment.yml
+  when: _legacy_running | length > 0
 
-# A tag that is not a version, such as latest or a digest, says nothing about
-# what is inside it, so only a version-shaped one is compared.
-- name: Work out which Ascender version has been asked for
-  set_fact:
-    _requested_ascender_version: "{{ _image.split(':')[-1] }}"
-
-- name: Refuse an Ascender older than this operator can deploy
-  fail:
-    # yamllint disable-line rule:line-length
-    msg: "This operator cannot deploy Ascender {{ _requested_ascender_version }}. It calls /usr/bin/ascender-manage and serves the API through uvicorn, neither of which exists before {{ minimum_supported_ascender_version }}, so the deployment would come up and serve nothing. Use Ascender {{ minimum_supported_ascender_version }} or later, or an operator release that matches the version you are pinning."
-  when:
-    - _requested_ascender_version is match('^[0-9]+\\.[0-9]+\\.[0-9]+$')
-    - _requested_ascender_version is version(minimum_supported_ascender_version, '<')
-
-- name: Set default redis image
-  set_fact:
-    _default_redis_image: "{{ _redis_image }}:{{ _redis_image_version }}"
-
-- name: Set user provided redis image
-  set_fact:
-    _custom_redis_image: "{{ redis_image }}:{{ redis_image_version }}"
-  when:
-    - redis_image | default([]) | length
-    - redis_image_version is defined or redis_image_version != ''
-
-- name: Set Redis image URL
-  set_fact:
-    _redis_image: "{{ _custom_redis_image | default(lookup('env', 'RELATED_IMAGE_AWX_REDIS')) | default(_default_redis_image, true) }}"
-
-- name: Let the control nodes' running jobs finish before rolling a new version
-  include_tasks: drain_control_nodes.yml
-  when: upgrade_drain_timeout | int > 0
+# Scaling down waits for the Deployments' replica counts, which stop counting
+# a pod as soon as it is terminating, while its containers and preStop hooks
+# may still be running jobs. The new containers wait until the old pods are
+# gone. One that outlasts its grace period stops the reconcile here, and the
+# next one waits again, rather than starting the two side by side.
+- name: Wait for the Python pods to be gone
+  k8s_info:
+    api_version: v1
+    kind: Pod
+    namespace: "{{ ansible_operator_meta.namespace }}"
+    label_selectors:
+      - "app.kubernetes.io/name in ({{ ansible_operator_meta.name }}-web,{{ ansible_operator_meta.name }}-task)"
+      - "app.kubernetes.io/managed-by={{ deployment_type }}-operator"
+      - "app.kubernetes.io/component={{ deployment_type }}"
+  register: _legacy_pods
+  until: _legacy_pods['resources'] | length == 0
+  retries: "{{ [((termination_grace_period_seconds | default(30, true) | int) / 5) | round(0, 'ceil') | int + 12, 60] | max }}"
+  delay: 5
+  when: _legacy_running | length > 0
 
 - name: Apply deployment resources
   k8s:
@@ -271,6 +327,59 @@
     - web
     - task
   register: this_deployment_result
+
+# Read now rather than earlier: the Deployments stopped in this reconcile,
+# by the database step or the cutover, and those a reconcile that ended in
+# between left stopped, all carry the record of their replicas.
+- name: Find the deployments stopped before they were applied
+  k8s_info:
+    api_version: apps/v1
+    kind: Deployment
+    namespace: "{{ ansible_operator_meta.namespace }}"
+    label_selectors:
+      - 'app.kubernetes.io/part-of={{ ansible_operator_meta.name }}'
+      - 'app.kubernetes.io/managed-by={{ deployment_type }}-operator'
+      - 'app.kubernetes.io/component={{ deployment_type }}'
+  register: _stopped_deployments
+
+- name: Note the replicas recorded on them
+  set_fact:
+    # yamllint disable-line rule:line-length
+    _recorded_replicas: "{{ _recorded_replicas | default({}) | combine({item.metadata.name: (item.metadata.annotations['ascender.ansible.com/replicas-before-scale-down'] | int)}) }}"
+  loop: "{{ _stopped_deployments['resources'] }}"
+  loop_control:
+    label: "{{ item.metadata.name }}"
+  when: "'ascender.ansible.com/replicas-before-scale-down' in (item.metadata.annotations | default({}))"
+
+# Applying a deployment restores its replicas only when the operator manages
+# them; one scaled by something else stays where the stop left it.
+- name: Start the deployments this operator does not scale again
+  kubernetes.core.k8s_scale:
+    api_version: apps/v1
+    kind: Deployment
+    name: "{{ item.key }}"
+    namespace: "{{ ansible_operator_meta.namespace }}"
+    replicas: "{{ item.value | int }}"
+    wait: no
+  loop: "{{ _recorded_replicas | default({}) | dict2items }}"
+  when:
+    - item.value | int > 0
+    - >-
+      (item.key == ansible_operator_meta.name ~ '-web' and not (web_manage_replicas | bool)) or
+      (item.key == ansible_operator_meta.name ~ '-task' and not (task_manage_replicas | bool))
+
+- name: Remove the record of the replicas once the deployments are started again
+  kubernetes.core.k8s:
+    state: patched
+    api_version: apps/v1
+    kind: Deployment
+    name: "{{ item.key }}"
+    namespace: "{{ ansible_operator_meta.namespace }}"
+    definition:
+      metadata:
+        annotations:
+          ascender.ansible.com/replicas-before-scale-down: null
+  loop: "{{ _recorded_replicas | default({}) | dict2items }}"
 
 - block:
     - name: Get the new resource pod information after updating resource.
