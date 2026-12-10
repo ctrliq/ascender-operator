@@ -190,9 +190,21 @@
         - "{{ _receptor_work_signing_public_key_file.path }}"
   when: not receptor_work_signing['resources'] | default([]) | length
 
+# The Python pods mount keys of the ConfigMap and the app-credentials Secret
+# that the web and task containers have no use for (settings, nginx_conf,
+# valkey_conf, credentials.py and others). Until those pods have been
+# replaced, which waits for the migration Job, the two are patched rather
+# than applied: the new keys are added and the old ones kept, so a Python pod
+# that restarts meanwhile still starts. The first apply after the cutover
+# removes the old keys, which are still in the last applied configuration.
+- name: Note whether the deployment still runs the Python containers
+  set_fact:
+    # yamllint disable-line rule:line-length
+    _python_deployed: "{{ ((awx_web_deployment['resources'] | default([])) + (awx_task_deployment['resources'] | default([]))) | map(attribute='spec.template.spec.containers') | flatten | map(attribute='name') | select('equalto', 'redis') | list | length > 0 }}"
+
 - name: Apply Resources
   k8s:
-    apply: yes
+    apply: "{{ not ((_python_deployed | bool) and item in ['configmaps/config', 'secrets/app_credentials']) }}"
     definition: "{{ lookup('template', item + '.yaml.j2') }}"
     wait: yes
   loop:
