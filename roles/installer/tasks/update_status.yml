@@ -39,12 +39,20 @@
 # what its ping endpoint answers, which needs no login. A pod that is not
 # answering yet, or one the operator cannot reach, leaves the status as it was
 # until a later reconcile.
+#
+# Behind a passthrough Route the web container serves HTTPS only, on 8053, as
+# its readiness probe knows. Its certificate is the Route's, which does not
+# name the pod's address, so it is not verified for this one unauthenticated
+# read.
 - name: Retrieve instance version
   uri:
     # yamllint disable-line rule:line-length
-    url: "http://{{ ('[' ~ awx_web_pod['status']['podIP'] ~ ']') if ':' in awx_web_pod['status']['podIP'] else awx_web_pod['status']['podIP'] }}:8052/api/v2/ping/"
+    url: "{{ 'https' if (_web_tls | bool) else 'http' }}://{{ ('[' ~ awx_web_pod['status']['podIP'] ~ ']') if ':' in awx_web_pod['status']['podIP'] else awx_web_pod['status']['podIP'] }}:{{ 8053 if (_web_tls | bool) else 8052 }}/api/v2/ping/"
+    validate_certs: "{{ not (_web_tls | bool) }}"
     return_content: true
     timeout: 5
+  vars:
+    _web_tls: "{{ ingress_type | lower == 'route' and route_tls_termination_mechanism | lower == 'passthrough' }}"
   register: instance_version
   until: instance_version.status | default(0) == 200
   retries: 12
