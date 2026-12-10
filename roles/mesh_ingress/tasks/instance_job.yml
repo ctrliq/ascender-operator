@@ -1,7 +1,8 @@
 ---
 # Runs _instance_job_steps, each a command of the deployment's web image, as
-# a Job named after them, and waits for it. A Job that already completed is
-# left as it is, so a reconcile that changes nothing starts nothing.
+# a Job named after them and the database, and waits for it. A Job that
+# already completed is left as it is, so a reconcile that changes nothing
+# starts nothing.
 
 # The image the deployment's web container runs, which the installer
 # records in the deployment's status.
@@ -13,15 +14,24 @@
   set_fact:
     _secret_key_secret_name: "{{ (awx_instance.resources[0].status | default({}))['secretKeySecret'] | default(deployment_name + '-secret-key', true) }}"
 
+# The migration Job the deployment last completed, a new one each time its
+# database is migrated or checked again: after it is pointed at another
+# database, or a backup is restored into it. The instance records written
+# before may not be in that database, so the commands run again.
+- name: Note the migration the deployment's database last had
+  set_fact:
+    _database_migration_uid: "{{ (awx_instance.resources[0].status | default({}))['migrationJobUid'] | default('') }}"
+
 # A Job's pod template cannot be changed once it exists, and everything in it
 # can change with the spec: the commands and the image, but also the security
 # context, the pull secrets and where the pod may be scheduled. The name is
 # therefore taken from the whole Job as it renders, so that any such change
-# makes a new Job instead of an update Kubernetes refuses.
+# makes a new Job instead of an update Kubernetes refuses, and from the
+# database it runs against.
 - name: Name the Job after what it is
   set_fact:
     # yamllint disable-line rule:line-length
-    _instance_job_name: "{{ ansible_operator_meta.name }}-{{ _instance_job_purpose }}-{{ (lookup('template', 'instance_job.yml.j2', template_vars={'_instance_job_name': ''}) | sha1)[:10] }}"
+    _instance_job_name: "{{ ansible_operator_meta.name }}-{{ _instance_job_purpose }}-{{ ([lookup('template', 'instance_job.yml.j2', template_vars={'_instance_job_name': ''}), _database_migration_uid] | to_json | sha1)[:10] }}"
 
 - name: Look for the Job from an earlier attempt
   k8s_info:

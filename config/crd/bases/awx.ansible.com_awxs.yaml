@@ -2111,6 +2111,9 @@ spec:
               migrationJobKey:
                 description: Identifies what the migration Job that last completed for this instance depended on
                 type: string
+              migrationJobUid:
+                description: The uid of the migration Job that last completed for this instance, which changes each time the database is migrated or checked again
+                type: string
               version:
                 description: Version of the deployed instance
                 type: string

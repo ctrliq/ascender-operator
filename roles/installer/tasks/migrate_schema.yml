@@ -147,3 +147,7 @@
         namespace: "{{ ansible_operator_meta.namespace }}"
         status:
           migrationJobKey: "{{ _migration_job_key }}"
+          # A new Job each time the database is migrated or checked again,
+          # including after a restore: what depends on the database's contents
+          # (the mesh ingress instances) is set up again when this changes.
+          migrationJobUid: "{{ _migration_job['resources'][0]['metadata']['uid'] }}"
