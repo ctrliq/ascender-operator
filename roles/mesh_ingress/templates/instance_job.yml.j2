@@ -52,6 +52,10 @@ spec:
         - name: {{ step.name }}
           image: '{{ _web_image }}'
           imagePullPolicy: '{{ _image_pull_policy }}'
+{# As the deployment's own init containers and migration Job: a namespace
+   whose quota requires requests or limits refuses a pod without them, and
+   the finalizer waits on this one. #}
+          resources: {{ awx_spec.init_container_resource_requirements | default({'requests': {'cpu': '100m', 'memory': '128Mi'}}, true) | to_json }}
 {% if restricted_security_context | bool %}
           securityContext:
             allowPrivilegeEscalation: false
