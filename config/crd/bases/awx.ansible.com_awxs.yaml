@@ -235,7 +235,7 @@ spec:
                 description: topology rule(s) for the web pods
                 type: string
               termination_grace_period_seconds:
-                description: 'Seconds the task pod is given to terminate (default 45). A stopping task container hands its jobs over within 15 seconds less than this'
+                description: 'Seconds the task pod is given to terminate (default 45, at least 20). A stopping task container hands its jobs over within 15 seconds less than this'
                 type: integer
                 format: int32
               upgrade_drain_timeout:

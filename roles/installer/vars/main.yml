@@ -21,5 +21,8 @@ _postgres_data_path: '/var/lib/pgsql/data/userdata'
 # A stopping task process detaches from, re-queues or stops its jobs
 # (ASCENDER_SHUTDOWN_TIMEOUT); the pod's grace period is that plus room to
 # finish, so the kubelet does not kill it in the middle.
-_task_termination_grace_period: "{{ termination_grace_period_seconds | default(45, true) | int }}"
-_task_shutdown_timeout: "{{ [(_task_termination_grace_period | int) - 15, 5] | max }}"
+#
+# The process takes no timeout below a second (it falls back to 30), so the
+# pod is given 20 seconds at least: a timeout of 5 and the 15 to finish in.
+_task_termination_grace_period: "{{ [termination_grace_period_seconds | default(45, true) | int, 20] | max }}"
+_task_shutdown_timeout: "{{ (_task_termination_grace_period | int) - 15 }}"

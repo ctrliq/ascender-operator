@@ -17,7 +17,8 @@ that. The operator sets the pod's
 [`terminationGracePeriodSeconds`](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#pod-termination)
 to it, and tells the task process to finish within 15 seconds less
 (`ASCENDER_SHUTDOWN_TIMEOUT`), so that the kubelet does not kill it in the
-middle. Unset, the pod gets 45 seconds and the process 30.
+middle. Unset, the pod gets 45 seconds and the process 30. A value below 20 is
+taken as 20, so that the process has 5 seconds and the kubelet 15 more.
 
 There is no `PreStop` hook any more, and nothing waits for running jobs before
 an upgrade: `upgrade_drain_timeout` is still accepted in the spec and has no
@@ -25,4 +26,4 @@ effect.
 
 | Name                             | Description                                               | Default |
 | -------------------------------- | --------------------------------------------------------- | ------- |
-| termination_grace_period_seconds | Seconds the task pod is given to terminate                | 45      |
+| termination_grace_period_seconds | Seconds the task pod is given to terminate (at least 20)  | 45      |
