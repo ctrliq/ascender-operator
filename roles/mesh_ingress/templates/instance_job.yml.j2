@@ -25,9 +25,16 @@ spec:
         seccompProfile:
           type: RuntimeDefault
 {% endif %}
-{% if image_pull_secrets | length > 0 %}
+{# The image is the deployment's, so the credentials to pull it may be the
+   deployment's too: its image_pull_secrets and the deprecated
+   image_pull_secret, beside the mesh ingress's own. #}
+{% set _pull_secrets = (image_pull_secrets
+     + (awx_spec.image_pull_secrets | default([], true))
+     + ([awx_spec.image_pull_secret] if awx_spec.image_pull_secret | default('', true) else []))
+   | unique | list %}
+{% if _pull_secrets | length > 0 %}
       imagePullSecrets:
-{% for secret in image_pull_secrets %}
+{% for secret in _pull_secrets %}
         - name: {{ secret }}
 {% endfor %}
 {% endif %}
