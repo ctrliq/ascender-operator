@@ -41,7 +41,7 @@ A setting is one the application registers, the ones listed under `/api/v2/setti
 
 ### Values written for the Python application
 
-`extra_settings` used to be lines of a Python settings file, `setting = value`, and a value given as a string was a piece of Python: `"500"` a number, `"'DEBUG'"` a string, `"True"` a boolean. Such values are still read that way where the literal means the same in YAML (numbers, `True` and `False`, quoted strings, lists and dictionaries of those) and `None` is null, so a spec written before keeps working for them.
+`extra_settings` used to be lines of a Python settings file, `setting = value`, and a value given as a string was a piece of Python: `"500"` a number, `"'DEBUG'"` a string, `"True"` a boolean. A string that is a Python literal (numbers, `True`, `False` and `None`, quoted strings, lists, tuples and dictionaries of those) is still read that way, so a spec written before keeps working. Any other string, such as `DEBUG` or `Notice: contact support`, is taken as the text it is.
 
 What the API never took does not carry over:
 

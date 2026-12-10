@@ -4,9 +4,9 @@
 
     extra_settings follow the operator's own, so they may replace them, as
     they did when both were lines of one Python file. A value given as a
-    string was a piece of Python there ("'DEBUG'", "500", "True"); the
-    literals YAML reads the same way are taken as what they say, and None
-    as null. A value given as YAML is taken as it is. -#}
+    string was a piece of Python there ("'DEBUG'", "500", "True", "None");
+    a Python literal is taken as what it says, and any other string as the
+    text it is. A value given as YAML is taken as it is. -#}
 {%- set _settings = {
   'IS_K8S': true,
   'ASCENDER_AUTO_DEPROVISION_INSTANCES': true,
@@ -20,7 +20,7 @@
 {%- endif -%}
 {%- for item in extra_settings | default([]) -%}
 {%- if item.value is string -%}
-{%- set _ = _settings.update({item.setting: (none if (item.value | trim) == 'None' else (item.value | from_yaml))}) -%}
+{%- set _ = _settings.update({item.setting: item.value | python_literal}) -%}
 {%- else -%}
 {%- set _ = _settings.update({item.setting: item.value}) -%}
 {%- endif -%}
