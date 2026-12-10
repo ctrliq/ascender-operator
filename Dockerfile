@@ -1,5 +1,9 @@
 FROM quay.io/operator-framework/ansible-operator:main
 
+# Who the image belongs to and where it is built from, as on the
+# ascender-web and ascender-task images.
+LABEL owner="ctrliq" repo="https://github.com/ctrliq/ascender-operator"
+
 USER root
 # certifi/virtualenv: GHSA-6q48-6c7w-9gw2, drop once ansible-operator-plugins#252 lands
 RUN microdnf update -y && \
@@ -10,6 +14,8 @@ RUN microdnf update -y && \
 
 USER 1001
 
+# DEFAULT_AWX_VERSION is the tag of the ascender-web and ascender-task images
+# a deployment gets when its spec names none.
 ARG DEFAULT_AWX_VERSION
 ARG OPERATOR_VERSION
 ENV DEFAULT_AWX_VERSION=${DEFAULT_AWX_VERSION}

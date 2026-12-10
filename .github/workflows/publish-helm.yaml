@@ -32,8 +32,13 @@ jobs:
         run: |
           echo "TAG_NAME=${{ github.event.release.tag_name }}" >> $GITHUB_ENV
 
+      # The chart is packaged from the release it is published for. A release
+      # event checks its tag out anyway; a manual run would otherwise package
+      # the branch it was started from under the tag's version, and replace
+      # that release's chart with it.
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
+          ref: ${{ env.TAG_NAME }}
           fetch-depth: 0
 
       - name: Package the chart

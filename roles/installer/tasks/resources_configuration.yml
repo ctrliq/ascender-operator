@@ -24,16 +24,6 @@
   set_fact:
     awx_web_pod_name: "{{ awx_web_pod['metadata']['name'] | default('') }}"
 
-- name: Set user provided control plane ee image
-  set_fact:
-    _custom_control_plane_ee_image: "{{ control_plane_ee_image }}"
-  when:
-    - control_plane_ee_image | default([]) | length
-
-- name: Set Control Plane EE image URL
-  set_fact:
-    _control_plane_ee_image: "{{ _custom_control_plane_ee_image | default(lookup('env', 'RELATED_IMAGE_CONTROL_PLANE_EE')) | default(_control_plane_ee_image, true) }}"
-
 - name: Check for Receptor CA Secret
   k8s_info:
     kind: Secret
@@ -207,7 +197,6 @@
     wait: yes
   loop:
     - 'configmaps/config'
-    - 'configmaps/pre_stop_scripts'
     - 'secrets/app_credentials'
     - 'rbac/service_account'
     - 'storage/persistent'
@@ -215,53 +204,32 @@
     - 'networking/ingress'
   no_log: "{{ no_log }}"
 
-- name: Set default awx app image
+# The schema is migrated first, while whatever runs now keeps serving: a
+# migration Job that cannot run (an image that cannot be pulled, a database
+# that refuses it) then stops the reconcile with the deployment as it was.
+- name: Migrate database to the latest schema
+  include_tasks: migrate_schema.yml
+
+# A deployment this operator has not rolled yet still runs the Python
+# containers, recognisable by their Valkey sidecar. The two generations must
+# never run side by side: each would dispatch jobs its own way against one
+# database, and a rolling update overlaps them. So the old pods are stopped
+# before the new ones are started.
+- name: Start with no deployment known to run the Python containers
   set_fact:
-    _default_image: "{{ _image }}:{{ _image_version }}"
+    _legacy_replicas: {}
 
-- name: Set user provided awx app image
+- name: Note the deployments that still run the Python containers, and their replicas
   set_fact:
-    _custom_image: "{{ image }}:{{ image_version }}"
-  when:
-    - image | default([]) | length
-    - image_version is defined or image_version != ''
+    _legacy_replicas: "{{ _legacy_replicas | combine({item.metadata.name: (item.spec.replicas | default(1))}) }}"
+  loop: "{{ (awx_web_deployment['resources'] | default([])) + (awx_task_deployment['resources'] | default([])) }}"
+  loop_control:
+    label: "{{ item.metadata.name }}"
+  when: "'redis' in (item.spec.template.spec.containers | map(attribute='name') | list)"
 
-- name: Set AWX app image URL
-  set_fact:
-    _image: "{{ _custom_image | default(lookup('env', 'RELATED_IMAGE_AWX')) | default(_default_image, true) }}"
-
-# A tag that is not a version, such as latest or a digest, says nothing about
-# what is inside it, so only a version-shaped one is compared.
-- name: Work out which Ascender version has been asked for
-  set_fact:
-    _requested_ascender_version: "{{ _image.split(':')[-1] }}"
-
-- name: Refuse an Ascender older than this operator can deploy
-  fail:
-    # yamllint disable-line rule:line-length
-    msg: "This operator cannot deploy Ascender {{ _requested_ascender_version }}. It calls /usr/bin/ascender-manage and serves the API through uvicorn, neither of which exists before {{ minimum_supported_ascender_version }}, so the deployment would come up and serve nothing. Use Ascender {{ minimum_supported_ascender_version }} or later, or an operator release that matches the version you are pinning."
-  when:
-    - _requested_ascender_version is match('^[0-9]+\\.[0-9]+\\.[0-9]+$')
-    - _requested_ascender_version is version(minimum_supported_ascender_version, '<')
-
-- name: Set default redis image
-  set_fact:
-    _default_redis_image: "{{ _redis_image }}:{{ _redis_image_version }}"
-
-- name: Set user provided redis image
-  set_fact:
-    _custom_redis_image: "{{ redis_image }}:{{ redis_image_version }}"
-  when:
-    - redis_image | default([]) | length
-    - redis_image_version is defined or redis_image_version != ''
-
-- name: Set Redis image URL
-  set_fact:
-    _redis_image: "{{ _custom_redis_image | default(lookup('env', 'RELATED_IMAGE_AWX_REDIS')) | default(_default_redis_image, true) }}"
-
-- name: Let the control nodes' running jobs finish before rolling a new version
-  include_tasks: drain_control_nodes.yml
-  when: upgrade_drain_timeout | int > 0
+- name: Stop the Python containers before starting their replacements
+  include_tasks: scale_down_deployment.yml
+  when: _legacy_replicas | length > 0
 
 - name: Apply deployment resources
   k8s:
@@ -271,6 +239,23 @@
     - web
     - task
   register: this_deployment_result
+
+# Applying a deployment restores its replicas only when the operator manages
+# them; one scaled by something else stays where the stop above left it.
+- name: Start the deployments this operator does not scale again
+  kubernetes.core.k8s_scale:
+    api_version: apps/v1
+    kind: Deployment
+    name: "{{ item.key }}"
+    namespace: "{{ ansible_operator_meta.namespace }}"
+    replicas: "{{ item.value | int }}"
+    wait: no
+  loop: "{{ _legacy_replicas | dict2items }}"
+  when:
+    - item.value | int > 0
+    - >-
+      (item.key == ansible_operator_meta.name ~ '-web' and not (web_manage_replicas | bool)) or
+      (item.key == ansible_operator_meta.name ~ '-task' and not (task_manage_replicas | bool))
 
 - block:
     - name: Get the new resource pod information after updating resource.

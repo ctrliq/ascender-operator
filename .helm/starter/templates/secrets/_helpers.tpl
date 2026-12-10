@@ -44,13 +44,6 @@ Generate the name of the secret that contains the custom Certificate Authority
 {{- end }}
 
 {{/*
-Generate the name of the secret that contains the LDAP BIND DN password
-*/}}
-{{- define "ldap.secretName" -}}
-{{ default (printf "%s-ldap-password" $.Values.AWX.name) (default $.Values.customSecrets.ldap.secretName $.Values.AWX.spec.ldap_password_secret) }}
-{{- end }}
-
-{{/*
 Generate the name of the secret that contains the symmetric key for encryption
 */}}
 {{- define "secretKey.secretName" -}}
@@ -146,11 +139,6 @@ Generate the name of the secrets
   {{- if hasKey . "bundleCacert" }}
   {{- if and (not (hasKey $.Values.AWX.spec "bundle_cacert_secret")) .bundleCacert.enabled }}
   bundle_cacert_secret: {{ include "bundleCacert.secretName" $ }}
-  {{- end }}
-  {{- end }}
-  {{- if hasKey . "ldap" }}
-  {{- if and (not (hasKey $.Values.AWX.spec "ldap_password_secret")) .ldap.enabled }}
-  ldap_password_secret: {{ include "ldap.secretName" $ }}
   {{- end }}
   {{- end }}
   {{- if hasKey . "eePullCredentials" }}

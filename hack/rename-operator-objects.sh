@@ -8,9 +8,15 @@
 # so an upgrade leaves the eleven old objects in place beside the eleven new
 # ones, including a second operator Deployment.
 #
-# That overlap is not dangerous while both pass --leader-election-id=awx-operator:
-# they contend for one lease and only one of them is ever active. The old set is
-# still worth removing, and this removes it.
+# That overlap used to be harmless: both operators passed
+# --leader-election-id=awx-operator, contended for one lease, and only one of
+# them was ever active. It no longer is. This operator's id is
+# ascender-operator, so an awx-operator-* Deployment left running holds a lease
+# of its own and reconciles every deployment alongside the new one, against the
+# spec of the Python containers. Run this before upgrading to this operator, or
+# scale the old Deployment to zero first:
+#
+#   kubectl -n <namespace> scale deployment awx-operator-controller-manager --replicas=0
 #
 # The one thing it will not do is delete a CustomResourceDefinition. Reaching
 # for `kubectl delete -k config/default` instead of this script would do exactly

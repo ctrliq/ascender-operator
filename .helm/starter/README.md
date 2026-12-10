@@ -164,9 +164,6 @@ AWX:
     ldapCacert:
       enabled: false
       crt: <contentofmybundlecacrt>
-    ldap:
-      enabled: true
-      password: yourldapdnpassword
     bundleCacert:
       enabled: false
       crt: <contentofmybundlecacrt>
@@ -244,7 +241,6 @@ AWX:
 | `customSecrets.ingressTls` | Configurations for the secret that contains the TLS information when `ingress_type=ingress` | - |
 | `customSecrets.routeTls` |  Configurations for the secret that contains the TLS information when `ingress_type=route` (`route_tls_secret`) | - |
 | `customSecrets.ldapCacert` | Configurations for the secret that contains the LDAP Certificate Authority | - |
-| `customSecrets.ldap` | Configurations for the secret that contains the LDAP BIND DN password | - |
 | `customSecrets.bundleCacert` | Configurations for the secret that contains the Certificate Authority | - |
 | `customSecrets.eePullCredentials` | Configurations for the secret that contains the pull credentials for registered ees can be found | - |
 | `customSecrets.cpPullCredentials` | Configurations for the secret that contains the image pull credentials for app and database containers | - |
@@ -290,13 +286,6 @@ Below the addition variables to customize the secret configuration.
 | `customSecrets.ldapCacert.enabled` | If `true`, secret will be created | `false` |
 | `customSecrets.ldapCacert.crt` | Bundle of CA Root Certificates | - |
 | `customSecrets.ldapCacert.secretName` | Name of secret for `ldap_cacert_secret` | `<resourcename>-custom-certs` |
-
-#### LDAP BIND DN Password secret configuration
-| Value | Description | Default |
-|---|---|---|
-| `customSecrets.ldap.enabled` | If `true`, secret will be created | `false` |
-| `customSecrets.ldap.password` | LDAP BIND DN password | - |
-| `customSecrets.ldap.secretName` | Name of secret for `ldap_password_secret` | `<resourcename>-ldap-password` |
 
 #### Certificate Authority secret configuration
 | Value | Description | Default |

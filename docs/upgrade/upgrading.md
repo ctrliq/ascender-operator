@@ -9,6 +9,9 @@ docker run --entrypoint="" quay.io/ansible/awx-operator:$AWX_OPERATOR_VERSION ba
 
 Apply the awx-operator.yml for that release to upgrade the operator, and in turn also upgrade your Ascender deployment.
 
+!!! warning
+    An operator from this release on deploys the `ascender-web` and `ascender-task` containers in place of the Python image. Upgrading it upgrades each deployment to them, in place, and there are things to check in a deployment's spec first: see [Moving to the web and task containers](python-to-go.md).
+
 #### Backup
 
 The first part of any upgrade should be a backup. Note, there are secrets in the pod which work in conjunction with the database. Having just a database backup without the required secrets will not be sufficient for recovering from an issue when upgrading to a new version. See the [backup role documentation](https://github.com/ansible/awx-operator/tree/devel/roles/backup) for information on how to backup your database and secrets.

@@ -34,3 +34,71 @@
       {{ _custom_init_projects_container_image |
          default(lookup('env', 'RELATED_IMAGE_AWX_INIT_PROJECTS_CONTAINER')) |
          default(_default_init_projects_container_image, true) }}
+
+- name: Set user provided control plane ee image
+  set_fact:
+    _custom_control_plane_ee_image: "{{ control_plane_ee_image }}"
+  when:
+    - control_plane_ee_image | default([]) | length
+
+- name: Set Control Plane EE image URL
+  set_fact:
+    _control_plane_ee_image: "{{ _custom_control_plane_ee_image | default(lookup('env', 'RELATED_IMAGE_CONTROL_PLANE_EE')) | default(_control_plane_ee_image, true) }}"
+
+# image_version alone pins both images where they are published.
+- name: Set default awx app images
+  set_fact:
+    _default_image: "{{ _image }}:{{ image_version | default(_image_version, true) }}"
+    _default_task_image: "{{ _task_image }}:{{ task_image_version | default(image_version, true) | default(_image_version, true) }}"
+
+- name: Set user provided awx app image
+  set_fact:
+    _custom_image: "{{ image }}:{{ image_version | default(_image_version, true) }}"
+  when:
+    - image | default('', true) | length
+
+- name: Set user provided awx task image
+  set_fact:
+    _custom_task_image: "{{ task_image }}:{{ task_image_version | default(image_version, true) | default(_image_version, true) }}"
+  when:
+    - task_image | default('', true) | length
+
+# A registry mirror keeps the two images side by side, so naming the web one
+# is enough to find the other.
+- name: Take the task image from beside a user provided web image
+  set_fact:
+    # yamllint disable-line rule:line-length
+    _custom_task_image: "{{ image | regex_replace('ascender-web$', 'ascender-task') }}:{{ task_image_version | default(image_version, true) | default(_image_version, true) }}"
+  when:
+    - not (task_image | default('', true) | length)
+    - image | default('', true) is search('(^|/)ascender-web$')
+
+- name: Set AWX app image URLs
+  set_fact:
+    _image: "{{ _custom_image | default(lookup('env', 'RELATED_IMAGE_AWX')) | default(_default_image, true) }}"
+    _task_image: "{{ _custom_task_image | default(lookup('env', 'RELATED_IMAGE_AWX_TASK')) | default(_default_task_image, true) }}"
+
+# A tag that is not a version, such as latest or a digest, says nothing about
+# what is inside it, so only a version-shaped one is compared.
+- name: Work out which Ascender version has been asked for
+  set_fact:
+    _requested_ascender_version: "{{ _image.split(':')[-1] }}"
+    _requested_ascender_repository: "{{ _image.split('@')[0] | regex_replace(':[^/:]+$', '') }}"
+
+# A deployment made before this operator may pin image and image_version to
+# the Python application. Refusing here, before anything is applied, leaves
+# that deployment running as it is until its spec is changed.
+- name: Refuse an Ascender older than this operator can deploy
+  fail:
+    # yamllint disable-line rule:line-length
+    msg: "This operator cannot deploy Ascender {{ _requested_ascender_version }}. It runs the ascender-web and ascender-task containers, which begin at {{ minimum_supported_ascender_version }}; an older Ascender is the single Python image, which they replace. Nothing has been changed. Remove image and image_version from the spec to take this operator's defaults, set them to an ascender-web image at {{ minimum_supported_ascender_version }} or later, or keep an operator release that matches the version you are pinning."
+  when:
+    - _requested_ascender_version is match('^[0-9]+\\.[0-9]+\\.[0-9]+$')
+    - _requested_ascender_version is version(minimum_supported_ascender_version, '<')
+
+- name: Refuse the Python application image as the web image
+  fail:
+    # yamllint disable-line rule:line-length
+    msg: "The image for this deployment is {{ _image }}, which is the Python application rather than the ascender-web container this operator runs. Nothing has been changed. Remove image and image_version from the spec to take this operator's defaults, or set image to an ascender-web image (and task_image to its ascender-task, when the two are not side by side)."
+  when:
+    - _requested_ascender_repository is search('(^|/)ascender$')

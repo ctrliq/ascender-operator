@@ -1,13 +1,15 @@
 ---
 - block:
+    # The Secrets the deployment is using, as the configuration tasks settled
+    # on them. A Secret named in the spec that does not exist falls back to
+    # the default one there, so the name in the spec is not always the one in
+    # use, and patching a name that has no Secret would create an empty one,
+    # which the next run would find and fail to read.
     - name: Define secrets name
       set_fact:
-        _admin_password: '{{ admin_password_secret | length | ternary(admin_password_secret, ansible_operator_meta.name + "-admin-password") }}'
-        _secret_key: '{{ secret_key_secret | length | ternary(secret_key_secret, ansible_operator_meta.name + "-secret-key") }}'
-        # yamllint disable-line rule:line-length
-        _broadcast_websocket_secret: '{{ broadcast_websocket_secret | length | ternary(broadcast_websocket_secret, ansible_operator_meta.name + "-broadcast-websocket") }}'  # noqa 204
-        # yamllint disable-line rule:line-length
-        _postgres_configuration: '{{ postgres_configuration_secret | length | ternary(postgres_configuration_secret, ansible_operator_meta.name + "-postgres-configuration") }}'  # noqa 204
+        _admin_password: "{{ __admin_password_secret['resources'][0]['metadata']['name'] }}"
+        _secret_key: "{{ secret_key_secret_name }}"
+        _postgres_configuration: "{{ __postgres_configuration_secret }}"
 
     - name: Remove ownerReferences reference
       k8s:
@@ -22,7 +24,6 @@
         - '{{ _admin_password }}'
         - '{{ _secret_key }}'
         - '{{ _postgres_configuration }}'
-        - '{{ _broadcast_websocket_secret }}'
         - '{{ ansible_operator_meta.name }}-receptor-ca'
         - '{{ ansible_operator_meta.name }}-receptor-work-signing'
       no_log: "{{ no_log }}"

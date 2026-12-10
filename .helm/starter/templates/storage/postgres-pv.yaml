@@ -1,5 +1,12 @@
 {{- if and (not $.Values.AWX.postgres.enabled) (eq (($.Values.AWX.spec).postgres_configuration_secret | default "") "") -}}
 {{- if (($.Values.customVolumes).postgres).enabled -}}
+{{- /*
+The volume's directory on the node is customVolumes.postgres.hostPath. A
+volume this chart created before it honoured that value sits at the path
+below whatever the values said, and Kubernetes does not let the path of an
+existing volume change, so one that is already there keeps the path it has.
+*/}}
+{{- $existing := lookup "v1" "PersistentVolume" "" (include "postgres.persistentVolumeName" $) }}
 apiVersion: v1
 kind: PersistentVolume
 metadata:
@@ -13,7 +20,11 @@ spec:
     storage: {{ default "8Gi" .size | quote }}
   storageClassName: {{ include "postgres.storageClassName" $ }}
   hostPath:
-    path: /var/lib/pgsql/data/userdata
+    {{- if (($existing).spec).hostPath }}
+    path: {{ $existing.spec.hostPath.path | quote }}
+    {{- else }}
+    path: {{ default "/var/lib/pgsql/data/userdata" .hostPath | quote }}
+    {{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

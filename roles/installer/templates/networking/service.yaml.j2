@@ -21,7 +21,7 @@ spec:
 {% if nodeport_port is defined %}
       nodePort: {{ nodeport_port }}
 {% endif %}
-{% elif service_type | lower != 'loadbalancer' and loadbalancer_protocol | lower != 'https' %}
+{% elif service_type | lower != 'loadbalancer' %}
     - port: 80
       protocol: TCP
       targetPort: 8052
@@ -53,7 +53,7 @@ spec:
 {% elif service_type | lower == "loadbalancer" %}
   type: LoadBalancer
 {% if loadbalancer_ip is defined and loadbalancer_ip | length %}
-  loadbalancerip: '{{ loadbalancer_ip }}'
+  loadBalancerIP: '{{ loadbalancer_ip }}'
 {% endif %}
 {% if loadbalancer_class is defined and loadbalancer_class | length %}
   loadBalancerClass: {{ loadbalancer_class }}

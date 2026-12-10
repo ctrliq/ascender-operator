@@ -20,7 +20,6 @@
   loop:
     - '{{ secret_key_secret }}'
     - '{{ admin_password_secret }}'
-    - '{{ broadcast_websocket_secret }}'
     - '{{ postgres_configuration_secret }}'
   no_log: "{{ no_log }}"
 
@@ -32,6 +31,6 @@
 
 - name: Cleanup temp secret vars file
   file:
-    path: "{{ secret_vars.path }}"
+    path: "{{ tmp_secrets.path }}"
     state: absent
-  when: secret_vars.path is defined
+  when: tmp_secrets.path is defined

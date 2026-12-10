@@ -1,4 +1,13 @@
 ---
+# Both of these can refuse the spec, and they come before anything else so
+# that a refusal leaves the deployment exactly as it was: the first task
+# after them already removes a Deployment.
+- name: Check the spec asks for nothing this operator cannot deploy
+  include_tasks: check_supported.yml
+
+- name: Include set_images tasks
+  include_tasks: set_images.yml
+
 - name: Delete old deployment for before installing during upgrade
   k8s:
     kind: Deployment
@@ -68,12 +77,6 @@
 - name: Include admin password configuration tasks
   include_tasks: admin_password_configuration.yml
 
-- name: Include broadcast websocket configuration tasks
-  include_tasks: broadcast_websocket_configuration.yml
-
-- name: Include set_images tasks
-  include_tasks: set_images.yml
-
 - name: Include database configuration tasks
   include_tasks: database_configuration.yml
 
@@ -99,22 +102,6 @@
 
 - name: Include resources configuration tasks
   include_tasks: resources_configuration.yml
-
-- name: Migrate database to the latest schema
-  include_tasks: migrate_schema.yml
-  when: awx_web_pod_name != ''
-
-- name: Initialize Django
-  include_tasks: initialize_django.yml
-  when: awx_web_pod_name != ''
-
-- name: Enable optional metrics-utility
-  include_tasks: enable_metrics_utility.yml
-  when: _metrics_utility_enabled | bool
-
-- name: Enable optional metrics-utility for Redhat Console
-  include_tasks: enable_metrics_utility_console.yml
-  when: _metrics_utility_console_enabled | bool
 
 - name: Update status variables
   include_tasks: update_status.yml

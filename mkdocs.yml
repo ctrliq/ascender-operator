@@ -63,9 +63,9 @@ nav:
       - user-guide/database-configuration.md
   - Upgrade:
       - upgrade/upgrading.md
+      - upgrade/python-to-go.md
   - Advanced Configuration:
       - user-guide/advanced-configuration/deploying-a-specific-version-of-awx.md
-      - user-guide/advanced-configuration/redis-container-capabilities.md
       - user-guide/advanced-configuration/container-probes.md
       - user-guide/advanced-configuration/horizontal-pod-autoscaler.md
       - user-guide/advanced-configuration/resource-cleanup.md
@@ -83,7 +83,6 @@ nav:
       - user-guide/advanced-configuration/custom-volume-and-volume-mount-options.md
       - user-guide/advanced-configuration/default-execution-environments-from-private-registries.md
       - user-guide/advanced-configuration/exporting-environment-variables-to-containers.md
-      - user-guide/advanced-configuration/csrf-cookie-secure-setting.md
       - user-guide/advanced-configuration/session-cookie-secure-setting.md
       - user-guide/advanced-configuration/disable-all-schedules-setting.md
       - user-guide/advanced-configuration/extra-settings.md
@@ -92,7 +91,6 @@ nav:
       - user-guide/advanced-configuration/service-account.md
       - user-guide/advanced-configuration/labeling-operator-managed-objects.md
       - user-guide/advanced-configuration/pods-termination-grace-period.md
-      - user-guide/advanced-configuration/disable-ipv6.md
       - user-guide/advanced-configuration/mesh-ingress.md
   - Troubleshooting:
       - troubleshooting/debugging.md

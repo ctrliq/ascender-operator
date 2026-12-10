@@ -37,8 +37,8 @@ spec:
       {{ restore_resource_requirements | to_nice_yaml(indent=2) | indent(width=6, first=False) }}
 {%- endif %}
 {% if db_management_pod_node_selector %}
-      nodeSelector:
-        {{ db_management_pod_node_selector | indent(width=8) }}
+  nodeSelector:
+    {{ db_management_pod_node_selector | indent(width=4) }}
 {% endif %}
   volumes:
     - name: {{ ansible_operator_meta.name }}-backup

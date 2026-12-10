@@ -142,3 +142,17 @@
       "
   register: data_migration
   no_log: "{{ no_log }}"
+
+# The installer runs the migration Job when the deployment's status does not
+# name the one that last completed, so forgetting it here has the Job look at
+# the restored database: it applies what this version adds to the schema, and
+# refuses a dump taken before the Python application's last migrations, which
+# only that application can bring up to date.
+- name: Have the installer check and migrate the restored database
+  operator_sdk.util.k8s_status:
+    api_version: '{{ api_version }}'
+    kind: '{{ deployment_kind }}'
+    name: '{{ deployment_name }}'
+    namespace: '{{ ansible_operator_meta.namespace }}'
+    status:
+      migrationJobKey: ''

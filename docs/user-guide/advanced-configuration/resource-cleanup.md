@@ -19,7 +19,7 @@ Setting this to `0` will cause Kubernetes to garbage-collect all old ReplicaSets
 
 ### Migration Job Cleanup
 
-Kubernetes can automatically delete finished migration Jobs after a configurable period via `ttlSecondsAfterFinished`. By default, Ascender sets this to **86400 seconds (1 day)**. You can adjust this with `migration_job_ttl`.
+Kubernetes can automatically delete finished migration Jobs after a configurable period via `ttlSecondsAfterFinished`. By default, Ascender sets this to **86400 seconds (1 day)**. You can adjust this with `migration_job_ttl`. A finished Job is kept for a minute at least, whatever the value, so that the operator sees that it finished; which Job last completed is then recorded in the resource's status, and removing the Job does not run it again.
 
 | Name              | Description                                                            | Default |
 | ----------------- | ---------------------------------------------------------------------- | ------- |

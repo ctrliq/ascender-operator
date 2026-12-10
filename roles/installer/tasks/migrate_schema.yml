@@ -1,57 +1,128 @@
 ---
+# Before the web and task containers start, a Job runs the web image's own
+# commands: `migrate` creates the schema in an empty database and refuses one
+# the Python application has not migrated as far as this version needs, and
+# the others create the administrator, the default execution environments and
+# the preload data of a new deployment.
+#
+# The Job runs again only when something it depends on changes. Which run
+# last completed is recorded in the resource's status rather than read from
+# the Job, because a finished Job is removed after migration_job_ttl.
 
-- name: Check for pending migrations
-  k8s_exec:
+- name: Check for specified default execution environment pull credentials
+  k8s_info:
+    kind: Secret
+    namespace: '{{ ansible_operator_meta.namespace }}'
+    name: '{{ ee_pull_credentials_secret }}'
+  register: _custom_execution_environments_pull_credentials
+  when: ee_pull_credentials_secret | length
+  no_log: "{{ no_log }}"
+
+- name: Note whether the pull credentials secret exists
+  set_fact:
+    _ee_pull_credentials_secret_found: "{{ (_custom_execution_environments_pull_credentials['resources'] | default([]) | length) > 0 }}"
+
+- name: Note whether the registry's certificate is verified
+  set_fact:
+    # yamllint disable-line rule:line-length
+    _ee_pull_credentials_verify_ssl: "{{ (_custom_execution_environments_pull_credentials['resources'][0]['data']['ssl_verify'] | default('True' | b64encode) | b64decode) if (_ee_pull_credentials_secret_found | bool) else 'True' }}"
+  no_log: "{{ no_log }}"
+
+# What the Job's commands read besides their arguments (the images and the
+# execution environments, which are in the settings file), and the Job itself
+# as it renders. A Job's pod template cannot be changed once it exists, so
+# anything of the spec that reaches it (the security context, the pull
+# secrets, where the pod may be scheduled) has to make a new Job, or the
+# update is one Kubernetes refuses.
+- name: Work out what the migration Job depends on
+  set_fact:
+    # yamllint disable-line rule:line-length
+    _migration_job_key: "{{ ([_image, _task_image, _control_plane_ee_image, ee_images, lookup('template', 'jobs/migration.yaml.j2', template_vars={'_migration_job_name': ''})] | to_json | sha1)[:10] }}"
+
+- name: Name the migration Job after what it depends on
+  set_fact:
+    _migration_job_name: "{{ ansible_operator_meta.name }}-migration-{{ _migration_job_key }}"
+
+- name: Look up details for this deployment
+  k8s_info:
+    api_version: "{{ api_version }}"
+    kind: "{{ kind }}"
+    name: "{{ ansible_operator_meta.name }}"
     namespace: "{{ ansible_operator_meta.namespace }}"
-    pod: "{{ awx_web_pod_name }}"
-    container: "{{ ansible_operator_meta.name }}-web"
-    command: >-
-      bash -c "ascender-manage showmigrations | grep -v '[X]' | grep '[ ]' | wc -l"
-  changed_when: false
-  when: awx_web_pod_name != ''
-  register: database_check
+  register: this_awx
 
-- block:
-    - name: Get version of controller for tracking
-      k8s_exec:
+- name: Note the migration Job this deployment last completed
+  set_fact:
+    _completed_migration_job_key: "{{ (this_awx['resources'][0]['status'] | default({}))['migrationJobKey'] | default('') }}"
+
+- name: Migrate the database and seed the deployment
+  when: _completed_migration_job_key != _migration_job_key
+  block:
+    - name: Look for a migration Job left by an earlier attempt
+      k8s_info:
+        api_version: batch/v1
+        kind: Job
         namespace: "{{ ansible_operator_meta.namespace }}"
-        pod: "{{ awx_web_pod_name }}"
-        container: "{{ ansible_operator_meta.name }}-web"
-        command: >-
-          bash -c "ascender-manage --version"
-      changed_when: false
-      register: version_check
+        name: "{{ _migration_job_name }}"
+      register: _existing_migration_job
 
-    - name: Sanitize instance version
-      set_fact:
-        version: "{{ version_check.stdout | replace('+', '-') | trim }}"
+    # A Job's pod template cannot be changed and a failed Job does not start
+    # again, so one that gave up is replaced.
+    - name: Remove a migration Job that failed, so it can run again
+      k8s:
+        state: absent
+        api_version: batch/v1
+        kind: Job
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        name: "{{ _migration_job_name }}"
+        delete_options:
+          propagationPolicy: Foreground
+        wait: yes
+      when:
+        - _existing_migration_job['resources'] | length > 0
+        - >-
+          _existing_migration_job['resources'][0]['status']['conditions'] | default([])
+          | selectattr('type', 'equalto', 'Failed') | selectattr('status', 'equalto', 'True') | list | length > 0
 
-    # It is possible to do a wait on this task to create the job and wait
-    # until it completes. Unfortunately, if the job doesn't wait finish within
-    # the timeout period that is considered an error.  We only want this to
-    # error if there is an issue with creating the job.
     - name: Create kubernetes job to perform the migration
       k8s:
         apply: yes
         definition: "{{ lookup('template', 'jobs/migration.yaml.j2') }}"
-      register: migrate_result
+      no_log: "{{ no_log }}"
 
-    # This task is really only necessary for new installations. We need to
-    # ensure the database has a schema loaded before continuing with the
-    # initialization of admin user, etc.
     - name: Watch for the migration job to finish
       k8s_info:
+        api_version: batch/v1
         kind: Job
         namespace: "{{ ansible_operator_meta.namespace }}"
-        name: "{{ ansible_operator_meta.name }}-migration-{{ version }}"
-      register: result
-      until:
-        - result.resources[0].status.succeeded is defined
-        - result.resources[0].status.succeeded == 1
+        name: "{{ _migration_job_name }}"
+      register: _migration_job
+      until: >-
+        (_migration_job['resources'] | length > 0) and
+        ((_migration_job['resources'][0]['status']['succeeded'] | default(0) | int) > 0 or
+         (_migration_job['resources'][0]['status']['conditions'] | default([])
+          | selectattr('type', 'equalto', 'Failed') | selectattr('status', 'equalto', 'True') | list | length > 0))
       retries: 180
       delay: 5
       ignore_errors: true
 
-  when:
-    - database_check is defined
-    - (database_check.stdout|trim) != '0'
+    # Unlike the Python containers, which waited for migrations themselves,
+    # the web and task containers are not started against a schema that is
+    # not ready: the reconcile stops here and the next one picks the Job up
+    # where it is.
+    - name: Stop until the migration has completed
+      fail:
+        # yamllint disable-line rule:line-length
+        msg: "The migration Job {{ _migration_job_name }} has not completed, so the web and task containers have not been started or changed. Its log says why (a database the Python application has not migrated far enough is refused there): kubectl -n {{ ansible_operator_meta.namespace }} logs job/{{ _migration_job_name }} --all-containers"
+      when: >-
+        (_migration_job['resources'] | default([]) | length == 0) or
+        (_migration_job['resources'][0]['status']['succeeded'] | default(0) | int) < 1
+
+    - name: Record the migration Job that completed
+      operator_sdk.util.k8s_status:
+        api_version: '{{ api_version }}'
+        kind: "{{ kind }}"
+        name: "{{ ansible_operator_meta.name }}"
+        namespace: "{{ ansible_operator_meta.namespace }}"
+        status:
+          migrationJobKey: "{{ _migration_job_key }}"
