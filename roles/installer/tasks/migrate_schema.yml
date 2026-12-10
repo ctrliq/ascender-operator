@@ -48,16 +48,29 @@
     _migration_job_registry_credentials: "{{ _custom_execution_environments_pull_credentials['resources'][0]['metadata']['resourceVersion'] if (_ee_pull_credentials_secret_found | bool) else '' }}"
   no_log: "{{ no_log }}"
 
-# What the Job's commands read besides their arguments (the images and the
-# execution environments, which are in the settings file, the database and
-# the registry credentials), and the Job itself as it renders. A Job's pod
+# The execution environments register_default_execution_environments
+# registers are the ones in the settings file, where extra_settings may have
+# replaced the operator's. Only those two settings are taken from it: the
+# rest may hold a password, and the key is readable.
+- name: Note the execution environments the settings file gives the Job
+  set_fact:
+    _migration_job_execution_environments: >-
+      {{ [(_rendered_settings['GLOBAL_JOB_EXECUTION_ENVIRONMENTS'] | default(none)),
+          (_rendered_settings['CONTROL_PLANE_EXECUTION_ENVIRONMENT'] | default(none))] }}
+  vars:
+    _rendered_settings: "{{ lookup('template', 'settings/settings.json.j2') | from_json }}"
+  no_log: "{{ no_log }}"
+
+# What the Job's commands read besides their arguments (the images, the
+# execution environments as the settings file has them, the database and the
+# registry credentials), and the Job itself as it renders. A Job's pod
 # template cannot be changed once it exists, so anything of the spec that
 # reaches it (the security context, the pull secrets, where the pod may be
 # scheduled) has to make a new Job, or the update is one Kubernetes refuses.
 - name: Work out what the migration Job depends on
   set_fact:
     # yamllint disable-line rule:line-length
-    _migration_job_key: "{{ ([_image, _task_image, _control_plane_ee_image, ee_images, _migration_job_database, _migration_job_registry_credentials, lookup('template', 'jobs/migration.yaml.j2', template_vars={'_migration_job_name': ''})] | to_json | sha1)[:10] }}"
+    _migration_job_key: "{{ ([_image, _task_image, _migration_job_execution_environments, _migration_job_database, _migration_job_registry_credentials, lookup('template', 'jobs/migration.yaml.j2', template_vars={'_migration_job_name': ''})] | to_json | sha1)[:10] }}"
   no_log: "{{ no_log }}"
 
 - name: Name the migration Job after what it depends on
