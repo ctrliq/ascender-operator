@@ -45,6 +45,9 @@ spec:
         - name: {{ step.name }}
           image: '{{ _image }}'
           imagePullPolicy: '{{ image_pull_policy }}'
+{# A namespace whose quota requires requests or limits refuses a pod without
+   them, and this Job comes before anything else is started. #}
+          resources: {{ init_container_resource_requirements }}
 {% if restricted_security_context | bool %}
           securityContext:
             allowPrivilegeEscalation: false
