@@ -28,16 +28,37 @@
     _ee_pull_credentials_verify_ssl: "{{ (_custom_execution_environments_pull_credentials['resources'][0]['data']['ssl_verify'] | default('True' | b64encode) | b64decode) if (_ee_pull_credentials_secret_found | bool) else 'True' }}"
   no_log: "{{ no_log }}"
 
+# Which database the Job runs against, and which registry credentials it
+# registers. Both reach the Job through Secrets whose names do not change, so
+# pointing the deployment at another database, or rotating the credentials,
+# would otherwise leave the key as it was and skip the Job. No password goes
+# into the key, which is readable in the resource's status and the Job's
+# name: the credentials Secret is known by its resourceVersion, which changes
+# whenever it does.
+- name: Note the database and the registry credentials the Job uses
+  set_fact:
+    _migration_job_database:
+      - "{{ awx_postgres_host }}"
+      - "{{ awx_postgres_port | string }}"
+      - "{{ awx_postgres_database }}"
+      - "{{ awx_postgres_user }}"
+      - "{{ awx_postgres_sslmode }}"
+      - "{{ awx_postgres_target_session_attrs }}"
+    # yamllint disable-line rule:line-length
+    _migration_job_registry_credentials: "{{ _custom_execution_environments_pull_credentials['resources'][0]['metadata']['resourceVersion'] if (_ee_pull_credentials_secret_found | bool) else '' }}"
+  no_log: "{{ no_log }}"
+
 # What the Job's commands read besides their arguments (the images and the
-# execution environments, which are in the settings file), and the Job itself
-# as it renders. A Job's pod template cannot be changed once it exists, so
-# anything of the spec that reaches it (the security context, the pull
-# secrets, where the pod may be scheduled) has to make a new Job, or the
-# update is one Kubernetes refuses.
+# execution environments, which are in the settings file, the database and
+# the registry credentials), and the Job itself as it renders. A Job's pod
+# template cannot be changed once it exists, so anything of the spec that
+# reaches it (the security context, the pull secrets, where the pod may be
+# scheduled) has to make a new Job, or the update is one Kubernetes refuses.
 - name: Work out what the migration Job depends on
   set_fact:
     # yamllint disable-line rule:line-length
-    _migration_job_key: "{{ ([_image, _task_image, _control_plane_ee_image, ee_images, lookup('template', 'jobs/migration.yaml.j2', template_vars={'_migration_job_name': ''})] | to_json | sha1)[:10] }}"
+    _migration_job_key: "{{ ([_image, _task_image, _control_plane_ee_image, ee_images, _migration_job_database, _migration_job_registry_credentials, lookup('template', 'jobs/migration.yaml.j2', template_vars={'_migration_job_name': ''})] | to_json | sha1)[:10] }}"
+  no_log: "{{ no_log }}"
 
 - name: Name the migration Job after what it depends on
   set_fact:
