@@ -105,19 +105,22 @@
       $precreate$;
   when: precreate_partition_hours | int > 0
 
+# k8s_exec splits the command as a shell would and runs it without one, so
+# each value is quoted to arrive as one argument, whatever characters a
+# password or a name holds.
 - name: Precreate database partitions
   k8s_exec:
     namespace: "{{ backup_pvc_namespace }}"
     pod: "{{ ansible_operator_meta.name }}-db-management"
     container: "{{ ansible_operator_meta.name }}-db-management"
-    # yamllint disable-line rule:line-length
     command: >-
-      bash -c "echo {{ precreate_partitions_sql | b64encode }} | base64 -d |
-      PGPASSWORD='{{ awx_postgres_pass }}' psql -v ON_ERROR_STOP=1
-      -h {{ resolvable_db_host }}
-      -U {{ awx_postgres_user }}
-      -d {{ awx_postgres_database }}
-      -p {{ awx_postgres_port }}"
+      env PGPASSWORD={{ awx_postgres_pass | string | quote }}
+      psql -v ON_ERROR_STOP=1
+      -h {{ resolvable_db_host | string | quote }}
+      -U {{ awx_postgres_user | string | quote }}
+      -d {{ awx_postgres_database | string | quote }}
+      -p {{ awx_postgres_port | string | quote }}
+      -c {{ precreate_partitions_sql | quote }}
   when: precreate_partition_hours | int > 0
   no_log: "{{ no_log }}"
   changed_when: false
