@@ -257,6 +257,26 @@
   include_tasks: scale_down_deployment.yml
   when: _legacy_running | length > 0
 
+# Scaling down waits for the Deployments' replica counts, which stop counting
+# a pod as soon as it is terminating, while its containers and preStop hooks
+# may still be running jobs. The new containers wait until the old pods are
+# gone. One that outlasts its grace period stops the reconcile here, and the
+# next one waits again, rather than starting the two side by side.
+- name: Wait for the Python pods to be gone
+  k8s_info:
+    api_version: v1
+    kind: Pod
+    namespace: "{{ ansible_operator_meta.namespace }}"
+    label_selectors:
+      - "app.kubernetes.io/name in ({{ ansible_operator_meta.name }}-web,{{ ansible_operator_meta.name }}-task)"
+      - "app.kubernetes.io/managed-by={{ deployment_type }}-operator"
+      - "app.kubernetes.io/component={{ deployment_type }}"
+  register: _legacy_pods
+  until: _legacy_pods['resources'] | length == 0
+  retries: "{{ [((termination_grace_period_seconds | default(30, true) | int) / 5) | round(0, 'ceil') | int + 12, 60] | max }}"
+  delay: 5
+  when: _legacy_running | length > 0
+
 - name: Apply deployment resources
   k8s:
     apply: yes
