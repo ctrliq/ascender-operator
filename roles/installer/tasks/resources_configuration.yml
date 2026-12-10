@@ -215,21 +215,47 @@
 # never run side by side: each would dispatch jobs its own way against one
 # database, and a rolling update overlaps them. So the old pods are stopped
 # before the new ones are started.
+#
+# The replicas each had are recorded on the Deployment before it is stopped,
+# and the record removed once it has been started again. A reconcile that
+# ends between the two (an apply that fails, an operator that restarts) leaves
+# the Deployment at zero and possibly already on the new containers, and the
+# record is then the only place its replicas are still known.
 - name: Start with no deployment known to run the Python containers
   set_fact:
     _legacy_replicas: {}
+    _legacy_running: []
+    _cutover_annotation: ascender.ansible.com/replicas-before-cutover
 
-- name: Note the deployments that still run the Python containers, and their replicas
+- name: Note the deployments being moved off the Python containers, and their replicas
   set_fact:
-    _legacy_replicas: "{{ _legacy_replicas | combine({item.metadata.name: (item.spec.replicas | default(1))}) }}"
+    # yamllint disable-line rule:line-length
+    _legacy_replicas: "{{ _legacy_replicas | combine({item.metadata.name: ((item.metadata.annotations | default({}))[_cutover_annotation] | default(item.spec.replicas | default(1), true) | int)}) }}"
+    _legacy_running: "{{ _legacy_running + ([item.metadata.name] if _is_python else []) }}"
+  vars:
+    _is_python: "{{ 'redis' in (item.spec.template.spec.containers | map(attribute='name') | list) }}"
   loop: "{{ (awx_web_deployment['resources'] | default([])) + (awx_task_deployment['resources'] | default([])) }}"
   loop_control:
     label: "{{ item.metadata.name }}"
-  when: "'redis' in (item.spec.template.spec.containers | map(attribute='name') | list)"
+  when: (_is_python | bool) or (_cutover_annotation in (item.metadata.annotations | default({})))
+
+- name: Record the replicas to restore on each deployment before it is stopped
+  kubernetes.core.k8s:
+    state: patched
+    api_version: apps/v1
+    kind: Deployment
+    name: "{{ item.key }}"
+    namespace: "{{ ansible_operator_meta.namespace }}"
+    definition:
+      metadata:
+        annotations:
+          ascender.ansible.com/replicas-before-cutover: "{{ item.value | string }}"
+  loop: "{{ _legacy_replicas | dict2items }}"
+  when: item.key in _legacy_running
 
 - name: Stop the Python containers before starting their replacements
   include_tasks: scale_down_deployment.yml
-  when: _legacy_replicas | length > 0
+  when: _legacy_running | length > 0
 
 - name: Apply deployment resources
   k8s:
@@ -256,6 +282,19 @@
     - >-
       (item.key == ansible_operator_meta.name ~ '-web' and not (web_manage_replicas | bool)) or
       (item.key == ansible_operator_meta.name ~ '-task' and not (task_manage_replicas | bool))
+
+- name: Remove the record of the replicas once the deployments are started again
+  kubernetes.core.k8s:
+    state: patched
+    api_version: apps/v1
+    kind: Deployment
+    name: "{{ item.key }}"
+    namespace: "{{ ansible_operator_meta.namespace }}"
+    definition:
+      metadata:
+        annotations:
+          ascender.ansible.com/replicas-before-cutover: null
+  loop: "{{ _legacy_replicas | dict2items }}"
 
 - block:
     - name: Get the new resource pod information after updating resource.
