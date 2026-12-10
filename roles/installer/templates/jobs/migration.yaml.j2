@@ -104,6 +104,18 @@ spec:
 {% endif %}
 {% endfor %}
       serviceAccountName: '{{ ansible_operator_meta.name }}'
+{# The database may be reachable only by a name the deployment's host
+   aliases give, as it is for the web and task pods. #}
+{% if host_aliases is defined and host_aliases | length > 0 %}
+      hostAliases:
+{% for item in host_aliases %}
+      - ip: {{ item.ip }}
+        hostnames:
+{% for hostname in item.hostnames %}
+        - {{ hostname }}
+{% endfor %}
+{% endfor %}
+{% endif %}
 {% if image_pull_secret is defined %}
       imagePullSecrets:
         - name: {{ image_pull_secret }}
