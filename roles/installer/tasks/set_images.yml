@@ -73,6 +73,23 @@
     - not (task_image | default('', true) | length)
     - image | default('', true) is search('(^|/)ascender-web$')
 
+# A version named in the spec is a choice of the deployment, and outranks the
+# RELATED_IMAGE_ defaults of a disconnected install, which pin one version:
+# without an image of its own it is the image where it is published.
+- name: Take the web image at a version the spec names
+  set_fact:
+    _custom_image: "{{ _default_image }}"
+  when:
+    - _custom_image is not defined
+    - image_version | default('', true) | length
+
+- name: Take the task image at a version the spec names
+  set_fact:
+    _custom_task_image: "{{ _default_task_image }}"
+  when:
+    - _custom_task_image is not defined
+    - (task_image_version | default('', true) | length) or (image_version | default('', true) | length)
+
 - name: Set AWX app image URLs
   set_fact:
     _image: "{{ _custom_image | default(lookup('env', 'RELATED_IMAGE_AWX')) | default(_default_image, true) }}"
