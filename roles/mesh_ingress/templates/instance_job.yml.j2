@@ -91,6 +91,18 @@ spec:
 {% endif %}
 {% endfor %}
       serviceAccountName: '{{ ansible_operator_meta.name }}'
+{# The deployment's database may be reachable only by a name its host aliases
+   give, as it is for its web and task pods and its migration Job. #}
+{% if awx_spec.host_aliases | default([], true) | length > 0 %}
+      hostAliases:
+{% for item in awx_spec.host_aliases %}
+      - ip: {{ item.ip }}
+        hostnames:
+{% for hostname in item.hostnames %}
+        - {{ hostname }}
+{% endfor %}
+{% endfor %}
+{% endif %}
 {% if node_selector %}
       nodeSelector:
         {{ node_selector | indent(width=8) }}
