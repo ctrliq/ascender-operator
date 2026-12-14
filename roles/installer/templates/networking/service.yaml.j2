@@ -33,7 +33,19 @@ spec:
       targetPort: 8053
       name: https
 {% endif %}
-{% if service_type | lower == 'loadbalancer' and loadbalancer_protocol | lower == 'https' %}
+{# Behind a passthrough Route the web container serves HTTPS only, on 8053,
+   and the port above already has the name https (and the number 443), so
+   the load balancer's port goes to 8053 under a name of its own, and is
+   left out when it is that same port. #}
+{% set _web_tls = ingress_type | lower == 'route' and route_tls_termination_mechanism | lower == 'passthrough' %}
+{% if service_type | lower == 'loadbalancer' and _web_tls %}
+{% if loadbalancer_port | int != 443 %}
+    - port: {{ loadbalancer_port }}
+      protocol: TCP
+      targetPort: 8053
+      name: lb-https
+{% endif %}
+{% elif service_type | lower == 'loadbalancer' and loadbalancer_protocol | lower == 'https' %}
     - port: {{ loadbalancer_port }}
       protocol: TCP
       targetPort: 8052
