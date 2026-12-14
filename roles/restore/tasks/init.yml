@@ -99,7 +99,7 @@
 # The management pod runs the PostgreSQL image, which a private registry or a
 # mirror may only serve with pull secrets: the restore's own
 # image_pull_secrets, else those of the deployment being restored to, when it
-# exists already.
+# exists already and the pod runs in its namespace, where those Secrets are.
 - name: Look up the deployment being restored to
   k8s_info:
     api_version: "{{ api_version }}"
@@ -110,7 +110,9 @@
 
 - name: Note the pull secrets of the management pod
   set_fact:
-    _db_management_pull_secrets: "{{ (image_pull_secrets | default([], true)) or ((_target_deployment.resources[0].spec.image_pull_secrets | default([], true)) + ([_target_deployment.resources[0].spec.image_pull_secret] if (_target_deployment.resources[0].spec.image_pull_secret | default('', true)) else [])) }}"
+    _db_management_pull_secrets: "{{ (image_pull_secrets | default([], true)) or (_deployment_pull_secrets if backup_pvc_namespace == ansible_operator_meta.namespace else []) }}"
+  vars:
+    _deployment_pull_secrets: "{{ (_target_deployment.resources[0].spec.image_pull_secrets | default([], true)) + ([_target_deployment.resources[0].spec.image_pull_secret] if (_target_deployment.resources[0].spec.image_pull_secret | default('', true)) else []) }}"
 
 - name: Create management pod from the template
   k8s:
