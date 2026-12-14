@@ -30,9 +30,12 @@ spec:
         kubectl.kubernetes.io/default-container: '{{ ansible_operator_meta.name }}-web'
 {# Anyone who can read the pod reads these annotations, and app_credentials
    holds passwords, the LDAP bind password among them, which a person may
-   have chosen. The checksums are keyed with the deployment's SECRET_KEY, so
-   they still change with the content but cannot be used to guess it. #}
-{% set _checksum_key = secret_key['resources'][0]['data']['secret_key'] | default('') %}
+   have chosen. The checksums are keyed with the Receptor work signing
+   private key, which the operator generates, so they still change with the
+   content but cannot be used to guess it. A key a person may have chosen,
+   SECRET_KEY, would not do: a template that renders empty (storage/persistent
+   without projects persistence) would publish a plain hash of the key. #}
+{% set _checksum_key = receptor_work_signing['resources'][0]['data']['work-private-key.pem'] | default('') %}
 {% for template in [
     "secrets/app_credentials",
     "storage/persistent",
