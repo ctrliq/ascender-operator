@@ -156,9 +156,14 @@ spec:
       affinity:
         {{ affinity | to_nice_yaml | indent(width=8) }}
 {% endif %}
+{# As the web and task pods have it, so a namespace that admits those admits
+   this Job too. #}
 {% if restricted_security_context | bool %}
       securityContext:
         {{ ({'runAsNonRoot': true, 'seccompProfile': {'type': 'RuntimeDefault'}} | combine({'runAsUser': 1000, 'fsGroup': 1000} if not is_openshift else {}) | combine(security_context_settings)) | to_nice_yaml | indent(8) }}
+{% elif security_context_settings|length %}
+      securityContext:
+        {{ security_context_settings | to_nice_yaml | indent(8) }}
 {% endif %}
       volumes:
         - name: "{{ secret_key_secret_name }}"
