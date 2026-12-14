@@ -75,7 +75,7 @@ spec:
 {% endfor %}
 {% endfor %}
 {% endif %}
-{% if control_plane_priority_class is defined %}
+{% if control_plane_priority_class %}
       priorityClassName: '{{ control_plane_priority_class }}'
 {% endif %}
 {% if init_container_extra_commands or (projects_persistence|bool and is_k8s|bool and not (restricted_security_context | bool)) %}

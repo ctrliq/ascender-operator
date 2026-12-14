@@ -73,7 +73,7 @@ spec:
 {% endfor %}
 {% endfor %}
 {% endif %}
-{% if control_plane_priority_class is defined %}
+{% if control_plane_priority_class %}
       priorityClassName: '{{ control_plane_priority_class }}'
 {% endif %}
       initContainers:
