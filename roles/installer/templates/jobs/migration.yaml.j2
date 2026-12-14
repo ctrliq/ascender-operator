@@ -20,6 +20,10 @@ spec:
 {# Kept a minute at least: the operator has to see the Job finished before
    it is gone. #}
   ttlSecondsAfterFinished: {{ [migration_job_ttl | int, 60] | max }}
+{# Two retries ride out a database that is briefly unavailable. Beyond that a
+   failure is the database being refused, which retrying does not change, and
+   the operator replaces a Job that failed on its next reconcile anyway. #}
+  backoffLimit: 2
   template:
     metadata:
       labels:
