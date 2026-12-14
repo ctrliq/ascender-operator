@@ -102,7 +102,7 @@
   - block:
     - name: Delete the management pod
       k8s:
-        name: "{{ ansible_operator_meta.name }}-db-management"
+        name: "{{ ansible_operator_meta.name }}-restore-db-management"
         kind: Pod
         namespace: "{{ backup_pvc_namespace }}"
         state: absent

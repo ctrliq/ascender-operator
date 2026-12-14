@@ -157,7 +157,7 @@
 - name: Restore database dump to the new postgresql container
   k8s_exec:
     namespace: "{{ backup_pvc_namespace }}"
-    pod: "{{ ansible_operator_meta.name }}-db-management"
+    pod: "{{ ansible_operator_meta.name }}-restore-db-management"
     container: "{{ ansible_operator_meta.name }}-db-management"
     command: "bash -c {{ _pg_restore_script | quote }}"
   vars:
