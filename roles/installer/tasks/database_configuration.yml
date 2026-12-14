@@ -117,10 +117,16 @@
 
 # It is possible that N-2 postgres pods may still be present in the namespace from previous upgrades.
 # So we have to take that into account and preferentially set the most recent one.
+# Only the database pods, rather than every pod running in the namespace; the
+# name below picks this deployment's out of them. Every PostgreSQL this
+# operator has deployed carries the label, as the old Service the upgrade
+# looks up by it does.
 - name: Get the old postgres pod (N-1)
   k8s_info:
     kind: Pod
     namespace: "{{ ansible_operator_meta.namespace }}"
+    label_selectors:
+      - app.kubernetes.io/component=database
     field_selectors:
       - status.phase=Running
   register: _running_pods
@@ -242,16 +248,6 @@
   set_fact:
     postgres_label_selector: "app.kubernetes.io/instance=postgres-{{ supported_pg_version }}-{{ ansible_operator_meta.name }}"
   when: postgres_label_selector is not defined
-
-- name: Get the postgres pod information
-  k8s_info:
-    kind: Pod
-    namespace: "{{ ansible_operator_meta.namespace }}"
-    label_selectors:
-      - "{{ postgres_label_selector }}"
-    field_selectors:
-      - status.phase=Running
-  register: postgres_pod
 
 - name: Wait for Database to initialize if managed DB
   k8s_info:
