@@ -7,6 +7,20 @@
     namespace: "{{ ansible_operator_meta.namespace }}"
   register: this_backup
 
+# The backup is removed from the claim it was written to, as its status
+# records it. A claim that is gone took the backup with it: there is nothing
+# to remove, and one is not created just to remove nothing from it.
+- name: Look up the claim the backup was written to
+  k8s_info:
+    kind: PersistentVolumeClaim
+    name: "{{ this_backup['resources'][0]['status']['backupClaim'] }}"
+    namespace: "{{ backup_pvc_namespace }}"
+  register: _backup_claim
+  when:
+    - clean_backup_on_delete | bool
+    - this_backup['resources'][0]['status']['backupClaim'] | default('') | length > 0
+    - this_backup['resources'][0]['status']['backupDirectory'] | default('') | length > 0
+
 - block:
     - include_tasks: init.yml
 
@@ -15,7 +29,9 @@
   always:
     - include_tasks: cleanup.yml
   vars:
-    backup_dir: "{{ this_backup['resources'][0]['status']['backupDirectory'] | default() }}"
+    backup_dir: "{{ this_backup['resources'][0]['status']['backupDirectory'] }}"
+    backup_pvc: "{{ this_backup['resources'][0]['status']['backupClaim'] }}"
+    create_backup_pvc: false
   when:
-    - clean_backup_on_delete
-    - backup_dir | length > 0
+    - _backup_claim is not skipped
+    - _backup_claim['resources'] | length > 0
