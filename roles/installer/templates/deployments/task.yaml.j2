@@ -41,12 +41,15 @@ spec:
 {% endfor %}
 {% for secret in [
     "bundle_cacert",
-    "secret_key",
     "receptor_ca",
     "receptor_work_signing",
   ] %}
         checksum-secret-{{ secret }}: "{{ lookup('ansible.builtin.vars', secret, default='')["resources"][0]["data"] | default('') | sha1 }}"
 {% endfor %}
+{# A checksum of SECRET_KEY, which a person may have chosen, could be used to
+   guess it, and it keys the checksums above. Its Secret's resourceVersion
+   changes with it instead. #}
+        checksum-secret-secret_key: "{{ secret_key['resources'][0]['metadata']['resourceVersion'] | default('') }}"
 {% if task_annotations %}
         {{ task_annotations | indent(width=8) }}
 {% elif annotations %}
