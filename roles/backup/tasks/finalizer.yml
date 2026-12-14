@@ -28,10 +28,11 @@
 
   always:
     - include_tasks: cleanup.yml
+  # Private names: the spec's fields are extra vars, which would override
+  # backup_pvc or create_backup_pvc set here.
   vars:
-    backup_dir: "{{ this_backup['resources'][0]['status']['backupDirectory'] }}"
-    backup_pvc: "{{ this_backup['resources'][0]['status']['backupClaim'] }}"
-    create_backup_pvc: false
+    _finalizer_backup_dir: "{{ this_backup['resources'][0]['status']['backupDirectory'] }}"
+    _finalizer_backup_claim: "{{ this_backup['resources'][0]['status']['backupClaim'] }}"
   when:
     - _backup_claim is not skipped
     - _backup_claim['resources'] | length > 0

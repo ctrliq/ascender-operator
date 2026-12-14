@@ -8,6 +8,15 @@
     force: true
     wait: true
 
+# The finalizer passes the claim the backup was written to, from the backup's
+# status, as _finalizer_backup_claim. It has already checked that the claim
+# exists, and none is created for it. The spec's backup_pvc and
+# create_backup_pvc are extra vars, which no variable the finalizer sets can
+# override, so they are left alone here instead.
+- name: Note whether the backup is being removed
+  set_fact:
+    _finalizing: "{{ _finalizer_backup_claim is defined }}"
+
 # Check to make sure provided pvc exists, error loudly if not.  Otherwise, the management pod will just stay in pending state forever.
 - name: Check provided PVC exists
   k8s_info:
@@ -16,6 +25,7 @@
     namespace: "{{ backup_pvc_namespace }}"
   register: provided_pvc
   when:
+    - not _finalizing
     - backup_pvc != ''
 
 - name: Surface error to user
@@ -31,6 +41,7 @@
       fail:
         msg: "{{ backup_pvc }} does not exist, please create this pvc first or ensure create_backup_pvc is set to true (default) for automatic backup_pvc creation."
   when:
+    - not _finalizing
     - backup_pvc != ''
     - provided_pvc.resources | length == 0
     - not create_backup_pvc | bool
@@ -44,6 +55,10 @@
 - name: Set PVC to use for backup
   set_fact:
     backup_pvc: "{{ backup_pvc | default(_default_backup_pvc, true) }}"
+
+- name: Set the claim the management pod mounts
+  set_fact:
+    _db_management_claim: "{{ _finalizer_backup_claim if _finalizing else backup_pvc }}"
 
 - block:
     - name: Create PVC for backup
@@ -61,6 +76,7 @@
             namespace: "{{ backup_pvc_namespace }}"
             ownerReferences: null
   when:
+    - not _finalizing
     - (backup_pvc == '' or backup_pvc is not defined) or (create_backup_pvc | bool)
 
 - name: Set default postgres image
