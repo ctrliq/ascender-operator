@@ -63,6 +63,12 @@
     _version: >-
       {{ (instance_version.json.version | default('') | trim)
          if (instance_version is not skipped and instance_version is not failed) else '' }}
+    # The host of an ingress the router admitted: a rejected Route (another
+    # Route has its host, say) still lists the host, with Admitted False.
     _route_host: >-
-      {{ route_url['resources'][0]['status']['ingress'][0]['host'] | default('')
+      {{ (route_url['resources'][0]['status']['ingress'] | default([])
+          | subelements('conditions', skip_missing=True)
+          | selectattr('1.type', 'equalto', 'Admitted')
+          | selectattr('1.status', 'equalto', 'True')
+          | map(attribute='0.host') | first | default(''))
          if (route_url is not skipped) else '' }}
