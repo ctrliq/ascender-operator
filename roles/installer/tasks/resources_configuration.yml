@@ -75,11 +75,7 @@
         kind: Secret
         namespace: '{{ ansible_operator_meta.namespace }}'
         name: '{{ ansible_operator_meta.name }}-receptor-ca'
-      register: _receptor_ca
-      no_log: "{{ no_log }}"
-    - name: Set receptor_ca variable
-      set_fact:
-        receptor_ca: '{{ _receptor_ca }}'
+      register: _receptor_ca_migrated
       no_log: "{{ no_log }}"
   # The tempfiles hold the CA's private key, and are removed whether or not
   # the steps above succeed.
@@ -92,6 +88,15 @@
         - "{{ _receptor_ca_key_file.path | default('') }}"
         - "{{ _receptor_ca_crt_file.path | default('') }}"
       when: item | length > 0
+
+# Set after the block, not in it: a block's condition is evaluated again for
+# each of its tasks, the always ones included, and setting receptor_ca in the
+# block made the condition false, which skipped removing the tempfiles.
+- name: Set receptor_ca variable
+  set_fact:
+    receptor_ca: '{{ _receptor_ca_migrated }}'
+  no_log: "{{ no_log }}"
+  when: _receptor_ca_migrated is not skipped
 
 - name: Create Receptor Mesh CA
   block:
@@ -125,11 +130,7 @@
         kind: Secret
         namespace: '{{ ansible_operator_meta.namespace }}'
         name: '{{ ansible_operator_meta.name }}-receptor-ca'
-      register: _receptor_ca
-      no_log: "{{ no_log }}"
-    - name: Set receptor_ca variable
-      set_fact:
-        receptor_ca: '{{ _receptor_ca }}'
+      register: _receptor_ca_created
       no_log: "{{ no_log }}"
   always:
     - name: Remove tempfiles
@@ -141,6 +142,12 @@
         - "{{ _receptor_ca_crt_file.path | default('') }}"
       when: item | length > 0
   when: not receptor_ca['resources'] | default([]) | length
+
+- name: Set receptor_ca variable
+  set_fact:
+    receptor_ca: '{{ _receptor_ca_created }}'
+  no_log: "{{ no_log }}"
+  when: _receptor_ca_created is not skipped
 
 - name: Check for Receptor work signing Secret
   k8s_info:
@@ -183,11 +190,7 @@
         kind: Secret
         namespace: '{{ ansible_operator_meta.namespace }}'
         name: '{{ ansible_operator_meta.name }}-receptor-work-signing'
-      register: _receptor_work_signing
-      no_log: "{{ no_log }}"
-    - name: Set receptor_work_signing variable
-      set_fact:
-        receptor_work_signing: '{{ _receptor_work_signing }}'
+      register: _receptor_work_signing_created
       no_log: "{{ no_log }}"
   always:
     - name: Remove tempfiles
@@ -199,6 +202,12 @@
         - "{{ _receptor_work_signing_public_key_file.path | default('') }}"
       when: item | length > 0
   when: not receptor_work_signing['resources'] | default([]) | length
+
+- name: Set receptor_work_signing variable
+  set_fact:
+    receptor_work_signing: '{{ _receptor_work_signing_created }}'
+  no_log: "{{ no_log }}"
+  when: _receptor_work_signing_created is not skipped
 
 # The Python pods mount keys of the ConfigMap and the app-credentials Secret
 # that the web and task containers have no use for (settings, nginx_conf,
