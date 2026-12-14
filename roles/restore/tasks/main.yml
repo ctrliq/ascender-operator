@@ -86,23 +86,25 @@
 
   # Whether or not the restore succeeded: the next attempt starts a
   # management pod of its own, and the temp files hold the backup's Secrets.
+  # The temp files are removed even when deleting the pod fails.
   always:
-  - name: Delete the management pod
-    k8s:
-      name: "{{ ansible_operator_meta.name }}-db-management"
-      kind: Pod
-      namespace: "{{ backup_pvc_namespace }}"
-      state: absent
-      force: true
-
-  - name: Remove the temp files the backup was read into
-    file:
-      path: "{{ item }}"
-      state: absent
-    loop:
-      - "{{ tmp_spec.path | default('') }}"
-      - "{{ tmp_secrets.path | default('') }}"
-    when: item | length > 0
+  - block:
+    - name: Delete the management pod
+      k8s:
+        name: "{{ ansible_operator_meta.name }}-db-management"
+        kind: Pod
+        namespace: "{{ backup_pvc_namespace }}"
+        state: absent
+        force: true
+    always:
+    - name: Remove the temp files the backup was read into
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ tmp_spec.path | default('') }}"
+        - "{{ tmp_secrets.path | default('') }}"
+      when: item | length > 0
 
   when:
   - this_restore['resources'][0]['status']['restoreComplete'] is not defined
