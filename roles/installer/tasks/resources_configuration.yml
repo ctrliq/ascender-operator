@@ -410,8 +410,10 @@
     - name: Update new resource pod name as a variable.
       set_fact:
         awx_web_pod_name: '{{ awx_web_pod["metadata"]["name"] | default("")}}'
+  # A web Deployment asked for no replicas has no pod to wait for.
   when:
     - this_deployment_result.changed
+    - web_replicas | int > 0 or (web_replicas == '' and replicas > 0)
 
 - name: Verify the resource pod name is populated.
   assert:
