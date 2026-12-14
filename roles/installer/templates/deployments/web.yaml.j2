@@ -163,7 +163,7 @@ spec:
             timeoutSeconds: {{ web_readiness_timeout }}
 {% endif %}
           volumeMounts:
-            - name: "{{ secret_key_secret_name }}"
+            - name: secret-key
               mountPath: /etc/ascender/SECRET_KEY
               subPath: SECRET_KEY
               readOnly: true
@@ -312,7 +312,7 @@ spec:
               - key: ldap-ca.crt
                 path: 'ldap-ca.crt'
 {% endif %}
-        - name: "{{ secret_key_secret_name }}"
+        - name: secret-key
           secret:
             secretName: '{{ secret_key_secret_name }}'
             items:

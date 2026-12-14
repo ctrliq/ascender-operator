@@ -206,7 +206,7 @@ spec:
             timeoutSeconds: {{ task_readiness_timeout }}
 {% endif %}
           volumeMounts:
-            - name: "{{ secret_key_secret_name }}"
+            - name: secret-key
               mountPath: /etc/ascender/SECRET_KEY
               subPath: SECRET_KEY
               readOnly: true
@@ -411,7 +411,7 @@ spec:
         - name: "{{ ansible_operator_meta.name }}-receptor-work-signing"
           secret:
             secretName: "{{ ansible_operator_meta.name }}-receptor-work-signing"
-        - name: "{{ secret_key_secret_name }}"
+        - name: secret-key
           secret:
             secretName: '{{ secret_key_secret_name }}'
             items:

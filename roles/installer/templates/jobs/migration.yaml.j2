@@ -95,7 +95,7 @@ spec:
                   key: password
 {% endif %}
           volumeMounts:
-            - name: "{{ secret_key_secret_name }}"
+            - name: secret-key
               mountPath: /etc/ascender/SECRET_KEY
               subPath: SECRET_KEY
               readOnly: true
@@ -170,7 +170,7 @@ spec:
         {{ security_context_settings | to_nice_yaml | indent(8) }}
 {% endif %}
       volumes:
-        - name: "{{ secret_key_secret_name }}"
+        - name: secret-key
           secret:
             secretName: '{{ secret_key_secret_name }}'
             items:
