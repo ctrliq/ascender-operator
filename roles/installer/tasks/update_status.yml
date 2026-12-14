@@ -31,7 +31,9 @@
     - awx_web_pod['status']['podIP'] | default('') | length > 0
 
 # A Route the router has not admitted yet has no host in its status; the URL
-# is set by a later reconcile.
+# is set by a later reconcile. A URL set before is cleared while no Route
+# ingress is admitted (one rejected, or no Route any longer), rather than go
+# on advertising a host the router does not serve.
 - name: Retrieve route URL
   k8s_info:
     api_version: 'route.openshift.io/v1'
@@ -50,7 +52,8 @@
     status: >-
       {{ _status
          | combine({'version': _version} if _version | length > 0 else {})
-         | combine({'URL': 'https://' ~ _route_host} if _route_host | length > 0 else {})
+         | combine({'URL': ('https://' ~ _route_host) if _route_host | length > 0 else ''}
+                   if (_route_host | length > 0 or _previous_url | length > 0) else {})
          | combine({'migratedFromSecret': tower_migrated_from_secret} if tower_migrated_from_secret is defined else {})
          | combine({'upgradedPostgresVersion': upgraded_postgres_version | string} if upgraded_postgres_version is defined else {}) }}
   vars:
@@ -65,6 +68,7 @@
          if (instance_version is not skipped and instance_version is not failed) else '' }}
     # The host of an ingress the router admitted: a rejected Route (another
     # Route has its host, say) still lists the host, with Admitted False.
+    _previous_url: "{{ this_awx['resources'][0]['status']['URL'] | default('') }}"
     _route_host: >-
       {{ (route_url['resources'][0]['status']['ingress'] | default([])
           | subelements('conditions', skip_missing=True)
