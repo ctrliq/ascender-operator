@@ -109,12 +109,14 @@
   no_log: "{{ no_log }}"
 
 # The dump is read from the claim rather than piped in, which lets pg_restore
-# load the tables and build the indexes in parallel jobs.
+# load the tables and build the indexes in parallel jobs. Only a custom-format
+# archive, which starts with PGDMP, can be restored in parallel; the restore
+# script uses one job for any other, such as a tar archive from a backup whose
+# pg_dump_suffix chose -F tar.
 - name: Set pg_restore command
   set_fact:
     pg_restore: >-
       pg_restore --clean --if-exists --no-owner --no-acl
-      --jobs {{ [pg_restore_jobs | int, 1] | max }}
       -U {{ awx_postgres_user | string | quote }}
       -h {{ resolvable_db_host | string | quote }}
       -d {{ awx_postgres_database | string | quote }}
@@ -190,7 +192,12 @@
       echo keepalive_pid: $keepalive_pid
       set -e -o pipefail
       {{ pg_drop_create | default('') }}
-      PGPASSWORD={{ awx_postgres_pass | string | quote }} {{ pg_restore }} {{ (backup_dir ~ '/tower.db') | quote }}
+      dump={{ (backup_dir ~ '/tower.db') | quote }}
+      jobs={{ [pg_restore_jobs | int, 1] | max }}
+      if [[ "$(head -c 5 "$dump")" != PGDMP ]]; then
+        jobs=1
+      fi
+      PGPASSWORD={{ awx_postgres_pass | string | quote }} {{ pg_restore }} --jobs "$jobs" "$dump"
       PG_RC=$?
       set +e +o pipefail
       exit $PG_RC
