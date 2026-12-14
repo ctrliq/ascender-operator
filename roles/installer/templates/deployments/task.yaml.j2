@@ -27,12 +27,17 @@ spec:
         {{ lookup("template", "../common/templates/labels/version.yaml.j2") | indent(width=8) | trim }}
       annotations:
         kubectl.kubernetes.io/default-container: '{{ ansible_operator_meta.name }}-task'
+{# Anyone who can read the pod reads these annotations, and app_credentials
+   holds passwords, the LDAP bind password among them, which a person may
+   have chosen. The checksums are keyed with the deployment's SECRET_KEY, so
+   they still change with the content but cannot be used to guess it. #}
+{% set _checksum_key = secret_key['resources'][0]['data']['secret_key'] | default('') %}
 {% for template in [
     "configmaps/config",
     "secrets/app_credentials",
     "storage/persistent",
   ] %}
-        checksum-{{ template | replace('/', '-') }}: "{{ lookup('template', template + '.yaml.j2') | sha1 }}"
+        checksum-{{ template | replace('/', '-') }}: "{{ (_checksum_key ~ lookup('template', template + '.yaml.j2')) | hash('sha256') }}"
 {% endfor %}
 {% for secret in [
     "bundle_cacert",
