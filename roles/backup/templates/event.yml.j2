@@ -2,9 +2,9 @@
 apiVersion: v1
 kind: Event
 metadata:
-{# A name is lowercase letters, digits, dots and dashes: the timestamp's
-   T, Z and colons are not. #}
-  name: backup-error.{{ now | lower | regex_replace('[^a-z0-9.-]', '') }}
+{# The API server completes the name, so failures in the same second each
+   get an Event of their own. #}
+  generateName: backup-error-
   namespace: "{{ ansible_operator_meta.namespace }}"
 involvedObject:
   apiVersion: {{ api_version }}
