@@ -2,6 +2,9 @@
 
 - name: Set variables from awxbackup object statuses if provided
   block:
+    # A backup created alongside the restore has no status until it has
+    # completed, so one that exists is waited for; one that does not exist
+    # never will have a status.
     - name: Look up details for the backup
       k8s_info:
         api_version: "{{ backup_api_version }}"
@@ -9,25 +12,32 @@
         name: "{{ backup_name }}"
         namespace: "{{ backup_pvc_namespace }}"
       register: this_backup
+      until: >-
+        this_backup['resources'] | length == 0 or
+        (this_backup['resources'][0]['status']['backupClaim'] is defined and
+         this_backup['resources'][0]['status']['backupDirectory'] is defined)
+      retries: 60
+      delay: 10
+      # Running out of retries is reported by the error below.
+      ignore_errors: true
 
     - name: Surface error to user
       block:
         - name: Set error message
           set_fact:
-            error_msg: "Cannot read the backup status variables for {{ backup_kind }} {{ backup_name  }}."
+            # yamllint disable-line rule:line-length
+            error_msg: "{{ ('There is no ' ~ backup_kind ~ ' ' ~ backup_name ~ ' in namespace ' ~ backup_pvc_namespace ~ '.') if (this_backup['resources'] | length == 0) else (backup_kind ~ ' ' ~ backup_name ~ ' has not completed: its status has no backupClaim and backupDirectory yet. The restore is attempted again.') }}"
 
         - name: Handle error
           import_tasks: error_handling.yml
 
-        - name: Fail early if pvc is defined but does not exist
+        - name: Fail early if the backup does not exist or has not completed
           fail:
             msg: "{{ error_msg }}"
-      when:
-        - this_backup['resources'] | length == 0
-        - this_backup['resources'][0] is not defined
-        - this_backup['resources'][0]['status'] is not defined
-        - this_backup['resources'][0]['status']['backupClaim'] is not defined
-        - this_backup['resources'][0]['status']['backupDirectory'] is not defined
+      when: >-
+        this_backup['resources'] | length == 0 or
+        this_backup['resources'][0]['status']['backupClaim'] is not defined or
+        this_backup['resources'][0]['status']['backupDirectory'] is not defined
 
     - name: Set backup facts
       set_fact:
