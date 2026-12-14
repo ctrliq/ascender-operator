@@ -1,6 +1,9 @@
 ---
+# Pinned to exact versions: a new major release of a collection can remove
+# options and return values the roles use (kubernetes.core 7.0.0 removed
+# k8s_exec's return_code), so bump these deliberately and test the upgrade.
 collections:
   - name: kubernetes.core
-    version: '>=2.3.2'
+    version: "7.0.0"
   - name: operator_sdk.util
     version: "0.5.0"
