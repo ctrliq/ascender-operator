@@ -155,3 +155,6 @@ spec:
               restoreComplete:
                 description: Restore process complete
                 type: boolean
+              restoreFailed:
+                description: The last attempt at the restore failed; it is retried and cleared when the next attempt starts
+                type: boolean

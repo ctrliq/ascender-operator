@@ -31,7 +31,19 @@
   - additional_labels | length
   - this_restore['resources'][0]['metadata']['labels']
 
+# The installer holds the deployment's reconcile while a restore of it is in
+# progress. restoreFailed tells it one is not: it is set when an attempt
+# fails and cleared when the next one starts.
 - block:
+  - name: Note that an attempt at the restore has started
+    operator_sdk.util.k8s_status:
+      api_version: '{{ api_version }}'
+      kind: "{{ kind }}"
+      name: "{{ ansible_operator_meta.name }}"
+      namespace: "{{ ansible_operator_meta.namespace }}"
+      status:
+        restoreFailed: false
+
   - include_tasks: init.yml
 
   - include_tasks: import_vars.yml
@@ -47,6 +59,20 @@
       tower_restore_complete: True
 
   - include_tasks: cleanup.yml
+
+  rescue:
+  - name: Note that the attempt at the restore failed
+    operator_sdk.util.k8s_status:
+      api_version: '{{ api_version }}'
+      kind: "{{ kind }}"
+      name: "{{ ansible_operator_meta.name }}"
+      namespace: "{{ ansible_operator_meta.namespace }}"
+      status:
+        restoreFailed: true
+
+  - name: Fail the reconcile, so the restore is attempted again
+    fail:
+      msg: "{{ ansible_failed_result.msg | default('The restore failed.') }}"
 
   when:
   - this_restore['resources'][0]['status']['restoreComplete'] is not defined
