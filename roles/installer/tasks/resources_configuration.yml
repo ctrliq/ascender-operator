@@ -231,8 +231,8 @@
 # that refuses it) then stops the reconcile with the deployment as it was.
 #
 # Something before it may already have stopped the deployments: a change to
-# the managed database's StatefulSet (an operator upgrade changes its labels)
-# or a PostgreSQL upgrade, each of which records the replicas it stopped
+# the managed database's StatefulSet spec, which restarts it, or a PostgreSQL
+# upgrade, each of which records the replicas it stopped
 # (scale_down_deployment.yml). A migration that is refused puts those back,
 # rather than leave what ran before offline until the migration succeeds.
 - name: Migrate database to the latest schema
