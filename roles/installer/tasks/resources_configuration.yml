@@ -37,12 +37,6 @@
     - receptor_ca['resources'] | default([]) | length
     - receptor_ca['resources'][0]['type'] != "kubernetes.io/tls"
   block:
-    - name: Delete old Receptor CA Secret
-      k8s:
-        state: absent
-        kind: Secret
-        namespace: '{{ ansible_operator_meta.namespace }}'
-        name: '{{ ansible_operator_meta.name }}-receptor-ca'
     - name: Create tempfile for receptor-ca.key
       tempfile:
         state: file
@@ -63,6 +57,14 @@
         content: "{{ receptor_ca['resources'][0]['data']['receptor-ca.crt'] | b64decode }}"
         dest: "{{ _receptor_ca_crt_file.path }}"
       no_log: "{{ no_log }}"
+    # Only once the key and certificate are out of it, so a migration that
+    # fails before here leaves the CA where it was.
+    - name: Delete old Receptor CA Secret
+      k8s:
+        state: absent
+        kind: Secret
+        namespace: '{{ ansible_operator_meta.namespace }}'
+        name: '{{ ansible_operator_meta.name }}-receptor-ca'
     - name: Create New Receptor CA secret
       k8s:
         apply: true
@@ -79,13 +81,17 @@
       set_fact:
         receptor_ca: '{{ _receptor_ca }}'
       no_log: "{{ no_log }}"
+  # The tempfiles hold the CA's private key, and are removed whether or not
+  # the steps above succeed.
+  always:
     - name: Remove tempfiles
       file:
         path: "{{ item }}"
         state: absent
       loop:
-        - "{{ _receptor_ca_key_file.path }}"
-        - "{{ _receptor_ca_crt_file.path }}"
+        - "{{ _receptor_ca_key_file.path | default('') }}"
+        - "{{ _receptor_ca_crt_file.path | default('') }}"
+      when: item | length > 0
 
 - name: Create Receptor Mesh CA
   block:
@@ -125,13 +131,15 @@
       set_fact:
         receptor_ca: '{{ _receptor_ca }}'
       no_log: "{{ no_log }}"
+  always:
     - name: Remove tempfiles
       file:
         path: "{{ item }}"
         state: absent
       loop:
-        - "{{ _receptor_ca_key_file.path }}"
-        - "{{ _receptor_ca_crt_file.path }}"
+        - "{{ _receptor_ca_key_file.path | default('') }}"
+        - "{{ _receptor_ca_crt_file.path | default('') }}"
+      when: item | length > 0
   when: not receptor_ca['resources'] | default([]) | length
 
 - name: Check for Receptor work signing Secret
@@ -181,13 +189,15 @@
       set_fact:
         receptor_work_signing: '{{ _receptor_work_signing }}'
       no_log: "{{ no_log }}"
+  always:
     - name: Remove tempfiles
       file:
         path: "{{ item }}"
         state: absent
       loop:
-        - "{{ _receptor_work_signing_private_key_file.path }}"
-        - "{{ _receptor_work_signing_public_key_file.path }}"
+        - "{{ _receptor_work_signing_private_key_file.path | default('') }}"
+        - "{{ _receptor_work_signing_public_key_file.path | default('') }}"
+      when: item | length > 0
   when: not receptor_work_signing['resources'] | default([]) | length
 
 # The Python pods mount keys of the ConfigMap and the app-credentials Secret

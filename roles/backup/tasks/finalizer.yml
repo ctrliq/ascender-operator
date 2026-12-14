@@ -12,6 +12,7 @@
 
     - include_tasks: delete_backup.yml
 
+  always:
     - include_tasks: cleanup.yml
   vars:
     backup_dir: "{{ this_backup['resources'][0]['status']['backupDirectory'] | default() }}"
