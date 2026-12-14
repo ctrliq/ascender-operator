@@ -58,8 +58,6 @@
     set_fact:
       tower_restore_complete: True
 
-  - include_tasks: cleanup.yml
-
   rescue:
   - name: Note that the attempt at the restore failed
     operator_sdk.util.k8s_status:
