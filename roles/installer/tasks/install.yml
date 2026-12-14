@@ -88,9 +88,10 @@
 
 # Only a restore of this deployment that is still in progress holds it up: one
 # of another deployment in the namespace, one that has completed and one whose
-# last attempt failed before stopping the deployment (until it is attempted
-# again) do not. One that failed after stopping it may have left part of the
-# backup in the database, and it holds the deployment up as one in progress.
+# last attempt failed before changing the deployment (until it is attempted
+# again) do not. One that failed after writing the backup's Secrets, the
+# deployment's CR or its database may have left part of the backup in the
+# deployment, and it holds the deployment up as one in progress.
 - name: Wait for a restore of this deployment to complete
   kubernetes.core.k8s_info:
     api_version: "{{ api_version }}"

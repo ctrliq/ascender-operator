@@ -57,19 +57,6 @@
       - 'app.kubernetes.io/component={{ deployment_type }}'
   register: _deployments
 
-# From here on the deployment is stopped and its database rewritten, so a
-# failure leaves the deployment stopped: the installer is not told the
-# restore failed, which would have it start the deployment again on a
-# database that may hold part of the backup.
-- name: Note that the restore of the database has started
-  operator_sdk.util.k8s_status:
-    api_version: '{{ api_version }}'
-    kind: "{{ kind }}"
-    name: "{{ ansible_operator_meta.name }}"
-    namespace: "{{ ansible_operator_meta.namespace }}"
-    status:
-      databaseRestoreStarted: true
-
 # Recorded as the installer's scale_down_deployment.yml records them, so the
 # installer starts them again afterwards, also when it does not manage their
 # replicas (web_manage_replicas or task_manage_replicas false). One already

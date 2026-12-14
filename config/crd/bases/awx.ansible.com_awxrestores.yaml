@@ -166,8 +166,8 @@ spec:
                 description: Restore process complete
                 type: boolean
               restoreFailed:
-                description: The last attempt at the restore failed before it stopped the deployment; it is retried and cleared when the next attempt starts
+                description: The last attempt at the restore failed before it changed the deployment; it is retried and cleared when the next attempt starts
                 type: boolean
-              databaseRestoreStarted:
-                description: An attempt at the restore has stopped the deployment to restore its database; the deployment stays stopped until a restore completes
+              deploymentModified:
+                description: An attempt at the restore has begun writing the backup's Secrets, the deployment's CR or its database; the installer holds the deployment until a restore completes
                 type: boolean

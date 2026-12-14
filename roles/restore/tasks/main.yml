@@ -34,9 +34,10 @@
 # The installer holds the deployment's reconcile while a restore of it is in
 # progress. restoreFailed tells it one is not: it is set when an attempt
 # fails and cleared when the next one starts. It is set only while no
-# attempt has stopped the deployment to restore its database: after that,
-# the database may hold part of the backup, and the deployment stays stopped
-# until a restore completes rather than be started on it.
+# attempt has changed the deployment: once one has written the backup's
+# Secrets, the deployment's CR or its database, the deployment may hold part
+# of the backup, and it is held until a restore completes rather than be
+# started on a mix of the two.
 - block:
   - name: Note that an attempt at the restore has started
     operator_sdk.util.k8s_status:
@@ -51,6 +52,16 @@
 
   - include_tasks: import_vars.yml
 
+  # Everything before here only reads; from here on the restore writes.
+  - name: Note that the restore has started changing the deployment
+    operator_sdk.util.k8s_status:
+      api_version: '{{ api_version }}'
+      kind: "{{ kind }}"
+      name: "{{ ansible_operator_meta.name }}"
+      namespace: "{{ ansible_operator_meta.namespace }}"
+      status:
+        deploymentModified: true
+
   - include_tasks: secrets.yml
 
   - include_tasks: deploy_awx.yml
@@ -62,7 +73,7 @@
       tower_restore_complete: True
 
   rescue:
-  - name: Look up whether an attempt has started restoring the database
+  - name: Look up whether an attempt has started changing the deployment
     k8s_info:
       api_version: "{{ api_version }}"
       kind: "{{ kind }}"
@@ -78,7 +89,7 @@
       namespace: "{{ ansible_operator_meta.namespace }}"
       status:
         restoreFailed: true
-    when: not (_failed_restore.resources[0].status.databaseRestoreStarted | default(false) | bool)
+    when: not (_failed_restore.resources[0].status.deploymentModified | default(false) | bool)
 
   - name: Fail the reconcile, so the restore is attempted again
     fail:
