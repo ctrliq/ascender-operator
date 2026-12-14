@@ -1,7 +1,10 @@
 ---
 collections:
   - name: community.general
+  # Keep these two in step with the operator image's requirements.yml.
   - name: kubernetes.core
+    version: "7.0.0"
   - name: operator_sdk.util
+    version: "0.5.0"
   - name: community.docker
   - name: awx.awx
