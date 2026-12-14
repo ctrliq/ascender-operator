@@ -96,6 +96,22 @@
   set_fact:
     _postgres_image: "{{ _custom_postgres_image | default(lookup('env', 'RELATED_IMAGE_AWX_POSTGRES'))  | default(_default_postgres_image, true) }}"
 
+# The management pod runs the PostgreSQL image, which a private registry or a
+# mirror may only serve with pull secrets: the restore's own
+# image_pull_secrets, else those of the deployment being restored to, when it
+# exists already.
+- name: Look up the deployment being restored to
+  k8s_info:
+    api_version: "{{ api_version }}"
+    kind: "{{ deployment_kind }}"
+    name: "{{ deployment_name }}"
+    namespace: "{{ ansible_operator_meta.namespace }}"
+  register: _target_deployment
+
+- name: Note the pull secrets of the management pod
+  set_fact:
+    _db_management_pull_secrets: "{{ (image_pull_secrets | default([], true)) or ((_target_deployment.resources[0].spec.image_pull_secrets | default([], true)) + ([_target_deployment.resources[0].spec.image_pull_secret] if (_target_deployment.resources[0].spec.image_pull_secret | default('', true)) else [])) }}"
+
 - name: Create management pod from the template
   k8s:
     name: "{{ ansible_operator_meta.name }}-db-management"
