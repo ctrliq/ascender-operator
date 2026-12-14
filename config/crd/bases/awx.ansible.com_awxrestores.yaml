@@ -134,6 +134,11 @@ spec:
                 description: Force drop the database before restoring. USE WITH CAUTION!
                 type: boolean
                 default: false
+              pg_restore_jobs:
+                description: Number of parallel jobs pg_restore uses to restore the database, each a connection to it
+                type: integer
+                minimum: 1
+                default: 4
           status:
             type: object
             x-kubernetes-preserve-unknown-fields: true

@@ -95,10 +95,13 @@
     resolvable_db_host: '{{ (awx_postgres_type == "managed") | ternary(awx_postgres_host + "." + ansible_operator_meta.namespace + ".svc" + (("." + cluster_name) if (cluster_name | default("", true) | length) else ""), awx_postgres_host) }}'
   no_log: "{{ no_log }}"
 
+# The dump is read from the claim rather than piped in, which lets pg_restore
+# load the tables and build the indexes in parallel jobs.
 - name: Set pg_restore command
   set_fact:
     pg_restore: >-
       pg_restore --clean --if-exists --no-owner --no-acl
+      --jobs {{ [pg_restore_jobs | int, 1] | max }}
       -U {{ awx_postgres_user | string | quote }}
       -h {{ resolvable_db_host | string | quote }}
       -d {{ awx_postgres_database | string | quote }}
@@ -174,7 +177,7 @@
       echo keepalive_pid: $keepalive_pid
       set -e -o pipefail
       {{ pg_drop_create | default('') }}
-      cat {{ (backup_dir ~ '/tower.db') | quote }} | PGPASSWORD={{ awx_postgres_pass | string | quote }} {{ pg_restore }}
+      PGPASSWORD={{ awx_postgres_pass | string | quote }} {{ pg_restore }} {{ (backup_dir ~ '/tower.db') | quote }}
       PG_RC=$?
       set +e +o pipefail
       exit $PG_RC

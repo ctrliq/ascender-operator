@@ -50,4 +50,8 @@ additional_labels: []
 set_self_labels: true
 
 spec_overrides: {}
+
+# Parallel jobs pg_restore loads the data and builds the indexes with. Each
+# is a connection to the database.
+pg_restore_jobs: 4
 ...
