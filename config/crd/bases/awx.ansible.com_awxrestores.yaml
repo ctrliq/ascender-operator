@@ -57,7 +57,7 @@ spec:
                 type: boolean
                 default: false
               cluster_name:
-                description: Cluster name
+                description: The cluster's DNS domain, appended to the managed database's host name (by default the name ends in .svc)
                 type: string
               backup_name:
                 description: AWXBackup object name

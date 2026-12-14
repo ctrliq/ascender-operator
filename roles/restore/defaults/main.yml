@@ -15,8 +15,10 @@ backup_pvc_namespace: '{{ ansible_operator_meta.namespace }}'
 # Required: backup name, found on the awxbackup object
 backup_dir: ''
 
-# Default cluster name
-cluster_name: 'cluster.local'
+# The cluster's DNS domain, appended to the managed database's host name when
+# set. Left empty, the host name ends in .svc, which the pod's DNS search path
+# resolves whatever the domain is, as the backup role's does.
+cluster_name: ''
 
 # Render the database management pod to satisfy Pod Security Admission "restricted". Opt-in.
 restricted_security_context: false
