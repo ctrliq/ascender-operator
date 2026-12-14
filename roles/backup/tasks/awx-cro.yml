@@ -1,13 +1,6 @@
 ---
 
-- name: Get the deployment custom resource object
-  k8s_info:
-    api_version: '{{ api_version }}'
-    kind: '{{ deployment_kind }}'
-    namespace: '{{ ansible_operator_meta.namespace }}'
-    name: '{{ deployment_name }}'
-  register: _awx_cro
-
+# this_awx is the deployment as init.yml read it.
 - name: Set AWX object
   set_fact:
     _awx: "{{ this_awx['resources'][0]['spec'] }}"
