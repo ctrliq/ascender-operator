@@ -157,6 +157,10 @@
       exit $PG_RC
   register: data_migration
   no_log: "{{ no_log }}"
+  # k8s_exec reports the command's exit status in rc and does not fail on it,
+  # so a pg_restore that stops part way would otherwise be taken as a
+  # completed restore.
+  failed_when: data_migration.rc != 0
 
 # The installer runs the migration Job when the deployment's status does not
 # name the one that last completed, so forgetting it here has the Job look at
