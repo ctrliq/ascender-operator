@@ -162,3 +162,8 @@ spec:
               backupClaim:
                 description: Backup persistent volume claim
                 type: string
+              managementPodPullSecrets:
+                description: The pull secrets the backup's management pod used, which removing the backup uses again
+                type: array
+                items:
+                  type: string

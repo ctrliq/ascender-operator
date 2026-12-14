@@ -106,11 +106,17 @@
 # mirror may only serve with the deployment's pull secrets. The backup's own
 # image_pull_secrets, when given, are used instead. The deployment's name
 # Secrets in its own namespace, so they are used only when the pod runs
-# there too; elsewhere the pod has its ServiceAccount's.
+# there too; elsewhere the pod has its ServiceAccount's. Removing the backup
+# uses those the backup recorded, which still work once the deployment has
+# been deleted.
 - name: Note the pull secrets of the management pod
   set_fact:
-    _db_management_pull_secrets: "{{ (image_pull_secrets | default([], true)) or (_deployment_pull_secrets if backup_pvc_namespace == ansible_operator_meta.namespace else []) }}"
+    _db_management_pull_secrets: >-
+      {{ (image_pull_secrets | default([], true))
+         or (_recorded_pull_secrets if _finalizing else [])
+         or (_deployment_pull_secrets if backup_pvc_namespace == ansible_operator_meta.namespace else []) }}
   vars:
+    _recorded_pull_secrets: "{{ this_backup.resources[0].status.managementPodPullSecrets | default([], true) }}"
     _deployment_pull_secrets: "{{ (this_awx.resources[0].spec.image_pull_secrets | default([], true)) + ([this_awx.resources[0].spec.image_pull_secret] if (this_awx.resources[0].spec.image_pull_secret | default('', true)) else []) }}"
 
 - name: Create management pod from the template
