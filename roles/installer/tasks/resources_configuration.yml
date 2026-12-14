@@ -138,6 +138,21 @@
   no_log: "{{ no_log }}"
   when: _receptor_ca_migrated is not skipped
 
+# A migration that stopped after creating the new Secret but before removing
+# the copy is not run again, as the CA is in a kubernetes.io/tls Secret by
+# now. The copy of its private key is removed here instead.
+- name: Remove a copy of the old Receptor CA left by an earlier migration
+  k8s:
+    state: absent
+    kind: Secret
+    namespace: '{{ ansible_operator_meta.namespace }}'
+    name: '{{ ansible_operator_meta.name }}-receptor-ca-migration'
+  when:
+    - _receptor_ca_migrated is skipped
+    - _receptor_ca_migration['resources'] | default([]) | length > 0
+    - receptor_ca['resources'] | default([]) | length > 0
+    - receptor_ca['resources'][0]['type'] == "kubernetes.io/tls"
+
 - name: Create Receptor Mesh CA
   block:
     - name: Create tempfile for receptor-ca.key
