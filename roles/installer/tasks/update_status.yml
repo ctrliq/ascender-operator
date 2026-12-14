@@ -102,6 +102,9 @@
         namespace: "{{ ansible_operator_meta.namespace }}"
         status:
           URL: "https://{{ route_url['resources'][0]['status']['ingress'][0]['host'] }}"
+      # A Route the router has not admitted yet has no host in its status;
+      # the URL is set by a later reconcile.
+      when: route_url['resources'][0]['status']['ingress'][0]['host'] | default('') | length > 0
 
   when: ingress_type | lower == 'route'
 
