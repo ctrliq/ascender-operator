@@ -266,14 +266,7 @@
   retries: 60
   when: managed_database
 
-- name: Look up details for this deployment
-  k8s_info:
-    api_version: "{{ api_version }}"
-    kind: "{{ kind }}"
-    name: "{{ ansible_operator_meta.name }}"
-    namespace: "{{ ansible_operator_meta.namespace }}"
-  register: this_awx
-
+# this_awx, as read above: nothing in between writes the status.
 - name: Migrate data from old Openshift instance
   import_tasks: migrate_data.yml
   when:
