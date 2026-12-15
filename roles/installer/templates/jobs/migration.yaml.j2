@@ -20,6 +20,10 @@ spec:
 {# Kept a minute at least: the operator has to see the Job finished before
    it is gone. #}
   ttlSecondsAfterFinished: {{ [migration_job_ttl | int, 60] | max }}
+{# Two retries ride out a database that is briefly unavailable. Beyond that a
+   failure is the database being refused, which retrying does not change, and
+   the operator replaces a Job that failed on its next reconcile anyway. #}
+  backoffLimit: 2
   template:
     metadata:
       labels:
@@ -91,7 +95,7 @@ spec:
                   key: password
 {% endif %}
           volumeMounts:
-            - name: "{{ secret_key_secret_name }}"
+            - name: secret-key
               mountPath: /etc/ascender/SECRET_KEY
               subPath: SECRET_KEY
               readOnly: true
@@ -156,12 +160,17 @@ spec:
       affinity:
         {{ affinity | to_nice_yaml | indent(width=8) }}
 {% endif %}
+{# As the web and task pods have it, so a namespace that admits those admits
+   this Job too. #}
 {% if restricted_security_context | bool %}
       securityContext:
         {{ ({'runAsNonRoot': true, 'seccompProfile': {'type': 'RuntimeDefault'}} | combine({'runAsUser': 1000, 'fsGroup': 1000} if not is_openshift else {}) | combine(security_context_settings)) | to_nice_yaml | indent(8) }}
+{% elif security_context_settings|length %}
+      securityContext:
+        {{ security_context_settings | to_nice_yaml | indent(8) }}
 {% endif %}
       volumes:
-        - name: "{{ secret_key_secret_name }}"
+        - name: secret-key
           secret:
             secretName: '{{ secret_key_secret_name }}'
             items:

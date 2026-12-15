@@ -4,14 +4,15 @@
   k8s_info:
     kind: Secret
     namespace: '{{ ansible_operator_meta.namespace }}'
-    name: "{{ this_awx['resources'][0]['status']['postgresConfigurationSecret'] }}"
+    name: "{{ this_awx['resources'][0]['status']['postgresConfigurationSecret'] | default('') }}"
   register: pg_config
   no_log: "{{ no_log }}"
+  when: this_awx['resources'][0]['status']['postgresConfigurationSecret'] | default('') | length > 0
 
 - name: Fail if postgres configuration secret status does not exist
   fail:
-    msg: "The postgresConfigurationSecret status is not set on the AWX object yet or the secret has been deleted."
-  when: not pg_config | default([]) | length
+    msg: "The postgresConfigurationSecret status is not set on the {{ deployment_kind }} object yet or the secret has been deleted."
+  when: pg_config['resources'] | default([]) | length == 0
 
 - name: Store Database Configuration
   set_fact:
@@ -55,22 +56,6 @@
 - name: Set backup directory name
   set_fact:
     backup_dir: "/backups/tower-openshift-backup-{{ now }}"
-
-- name: Create directory for backup
-  k8s_exec:
-    namespace: "{{ backup_pvc_namespace }}"
-    pod: "{{ ansible_operator_meta.name }}-db-management"
-    container: "{{ ansible_operator_meta.name }}-db-management"
-    command: >-
-      mkdir -p {{ backup_dir }}
-
-- name: Precreate file for database dump
-  k8s_exec:
-    namespace: "{{ backup_pvc_namespace }}"
-    pod: "{{ ansible_operator_meta.name }}-db-management"
-    container: "{{ ansible_operator_meta.name }}-db-management"
-    command: >-
-      touch {{ backup_dir }}/tower.db
 
 - name: Set full resolvable host name for postgres pod
   set_fact:
@@ -165,6 +150,7 @@
       trap 'end_keepalive "$keepalive_file" "$keepalive_pid"' EXIT SIGINT SIGTERM
       echo keepalive_pid: $keepalive_pid
       set -e -o pipefail
+      mkdir -p {{ backup_dir | quote }}
       PGPASSWORD={{ awx_postgres_pass | string | quote }} {{ pgdump }} > {{ (backup_dir ~ '/tower.db') | quote }}
       set +e +o pipefail
       echo 'Successful'

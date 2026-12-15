@@ -35,6 +35,10 @@ clean_backup_on_delete: false
 #   kubernetes.io/os: linux
 db_management_pod_node_selector: ''
 
+# Pull secrets for the database management pod. Left empty, it takes the
+# deployment's image_pull_secrets (and its deprecated image_pull_secret).
+image_pull_secrets: []
+
 # Variable to signal that this role is being run as a finalizer
 finalizer_run: false
 

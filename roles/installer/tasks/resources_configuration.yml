@@ -32,17 +32,47 @@
   register: receptor_ca
   no_log: "{{ no_log }}"
 
+# A Secret's type cannot change, so the CA in an Opaque Secret from an older
+# operator moves to a kubernetes.io/tls one by deleting the old Secret and
+# creating the new one. Its key and certificate are first copied to a Secret
+# of their own, kept until the new one exists: a migration that stops in
+# between, the operator restarting included, resumes from that copy rather
+# than generate a new CA, which mesh peers would not trust.
+- name: Check for a Receptor CA migration that did not finish
+  k8s_info:
+    kind: Secret
+    namespace: '{{ ansible_operator_meta.namespace }}'
+    name: '{{ ansible_operator_meta.name }}-receptor-ca-migration'
+  register: _receptor_ca_migration
+  no_log: "{{ no_log }}"
+
 - name: Migrate Receptor CA Secret
-  when:
-    - receptor_ca['resources'] | default([]) | length
-    - receptor_ca['resources'][0]['type'] != "kubernetes.io/tls"
+  when: >-
+    (receptor_ca['resources'] | default([]) | length > 0
+     and receptor_ca['resources'][0]['type'] != "kubernetes.io/tls")
+    or (receptor_ca['resources'] | default([]) | length == 0
+        and _receptor_ca_migration['resources'] | default([]) | length > 0)
+  vars:
+    _old_receptor_ca_data: >-
+      {{ (receptor_ca['resources'][0]
+          if (receptor_ca['resources'] | default([]) | length > 0)
+          else _receptor_ca_migration['resources'][0])['data'] }}
   block:
-    - name: Delete old Receptor CA Secret
+    - name: Keep a copy of the old Receptor CA until the migration is done
       k8s:
-        state: absent
-        kind: Secret
-        namespace: '{{ ansible_operator_meta.namespace }}'
-        name: '{{ ansible_operator_meta.name }}-receptor-ca'
+        apply: true
+        definition:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: '{{ ansible_operator_meta.name }}-receptor-ca-migration'
+            namespace: '{{ ansible_operator_meta.namespace }}'
+            labels: '{{ lookup("template", "../common/templates/labels/common.yaml.j2") | from_yaml }}'
+          type: Opaque
+          data:
+            receptor-ca.key: "{{ _old_receptor_ca_data['receptor-ca.key'] }}"
+            receptor-ca.crt: "{{ _old_receptor_ca_data['receptor-ca.crt'] }}"
+      no_log: "{{ no_log }}"
     - name: Create tempfile for receptor-ca.key
       tempfile:
         state: file
@@ -50,7 +80,7 @@
       register: _receptor_ca_key_file
     - name: Copy Receptor CA key from old secret to tempfile
       copy:
-        content: "{{ receptor_ca['resources'][0]['data']['receptor-ca.key'] | b64decode }}"
+        content: "{{ _old_receptor_ca_data['receptor-ca.key'] | b64decode }}"
         dest: "{{ _receptor_ca_key_file.path }}"
       no_log: "{{ no_log }}"
     - name: Create tempfile for receptor-ca.crt
@@ -60,9 +90,15 @@
       register: _receptor_ca_crt_file
     - name: Copy Receptor CA cert from old secret to tempfile
       copy:
-        content: "{{ receptor_ca['resources'][0]['data']['receptor-ca.crt'] | b64decode }}"
+        content: "{{ _old_receptor_ca_data['receptor-ca.crt'] | b64decode }}"
         dest: "{{ _receptor_ca_crt_file.path }}"
       no_log: "{{ no_log }}"
+    - name: Delete old Receptor CA Secret
+      k8s:
+        state: absent
+        kind: Secret
+        namespace: '{{ ansible_operator_meta.namespace }}'
+        name: '{{ ansible_operator_meta.name }}-receptor-ca'
     - name: Create New Receptor CA secret
       k8s:
         apply: true
@@ -73,19 +109,49 @@
         kind: Secret
         namespace: '{{ ansible_operator_meta.namespace }}'
         name: '{{ ansible_operator_meta.name }}-receptor-ca'
-      register: _receptor_ca
+      register: _receptor_ca_migrated
       no_log: "{{ no_log }}"
-    - name: Set receptor_ca variable
-      set_fact:
-        receptor_ca: '{{ _receptor_ca }}'
-      no_log: "{{ no_log }}"
+    - name: Remove the copy of the old Receptor CA
+      k8s:
+        state: absent
+        kind: Secret
+        namespace: '{{ ansible_operator_meta.namespace }}'
+        name: '{{ ansible_operator_meta.name }}-receptor-ca-migration'
+  # The tempfiles hold the CA's private key, and are removed whether or not
+  # the steps above succeed.
+  always:
     - name: Remove tempfiles
       file:
         path: "{{ item }}"
         state: absent
       loop:
-        - "{{ _receptor_ca_key_file.path }}"
-        - "{{ _receptor_ca_crt_file.path }}"
+        - "{{ _receptor_ca_key_file.path | default('') }}"
+        - "{{ _receptor_ca_crt_file.path | default('') }}"
+      when: item | length > 0
+
+# Set after the block, not in it: a block's condition is evaluated again for
+# each of its tasks, the always ones included, and setting receptor_ca in the
+# block made the condition false, which skipped removing the tempfiles.
+- name: Set receptor_ca variable
+  set_fact:
+    receptor_ca: '{{ _receptor_ca_migrated }}'
+  no_log: "{{ no_log }}"
+  when: _receptor_ca_migrated is not skipped
+
+# A migration that stopped after creating the new Secret but before removing
+# the copy is not run again, as the CA is in a kubernetes.io/tls Secret by
+# now. The copy of its private key is removed here instead.
+- name: Remove a copy of the old Receptor CA left by an earlier migration
+  k8s:
+    state: absent
+    kind: Secret
+    namespace: '{{ ansible_operator_meta.namespace }}'
+    name: '{{ ansible_operator_meta.name }}-receptor-ca-migration'
+  when:
+    - _receptor_ca_migrated is skipped
+    - _receptor_ca_migration['resources'] | default([]) | length > 0
+    - receptor_ca['resources'] | default([]) | length > 0
+    - receptor_ca['resources'][0]['type'] == "kubernetes.io/tls"
 
 - name: Create Receptor Mesh CA
   block:
@@ -119,20 +185,24 @@
         kind: Secret
         namespace: '{{ ansible_operator_meta.namespace }}'
         name: '{{ ansible_operator_meta.name }}-receptor-ca'
-      register: _receptor_ca
+      register: _receptor_ca_created
       no_log: "{{ no_log }}"
-    - name: Set receptor_ca variable
-      set_fact:
-        receptor_ca: '{{ _receptor_ca }}'
-      no_log: "{{ no_log }}"
+  always:
     - name: Remove tempfiles
       file:
         path: "{{ item }}"
         state: absent
       loop:
-        - "{{ _receptor_ca_key_file.path }}"
-        - "{{ _receptor_ca_crt_file.path }}"
+        - "{{ _receptor_ca_key_file.path | default('') }}"
+        - "{{ _receptor_ca_crt_file.path | default('') }}"
+      when: item | length > 0
   when: not receptor_ca['resources'] | default([]) | length
+
+- name: Set receptor_ca variable
+  set_fact:
+    receptor_ca: '{{ _receptor_ca_created }}'
+  no_log: "{{ no_log }}"
+  when: _receptor_ca_created is not skipped
 
 - name: Check for Receptor work signing Secret
   k8s_info:
@@ -175,20 +245,24 @@
         kind: Secret
         namespace: '{{ ansible_operator_meta.namespace }}'
         name: '{{ ansible_operator_meta.name }}-receptor-work-signing'
-      register: _receptor_work_signing
+      register: _receptor_work_signing_created
       no_log: "{{ no_log }}"
-    - name: Set receptor_work_signing variable
-      set_fact:
-        receptor_work_signing: '{{ _receptor_work_signing }}'
-      no_log: "{{ no_log }}"
+  always:
     - name: Remove tempfiles
       file:
         path: "{{ item }}"
         state: absent
       loop:
-        - "{{ _receptor_work_signing_private_key_file.path }}"
-        - "{{ _receptor_work_signing_public_key_file.path }}"
+        - "{{ _receptor_work_signing_private_key_file.path | default('') }}"
+        - "{{ _receptor_work_signing_public_key_file.path | default('') }}"
+      when: item | length > 0
   when: not receptor_work_signing['resources'] | default([]) | length
+
+- name: Set receptor_work_signing variable
+  set_fact:
+    receptor_work_signing: '{{ _receptor_work_signing_created }}'
+  no_log: "{{ no_log }}"
+  when: _receptor_work_signing_created is not skipped
 
 # The Python pods mount keys of the ConfigMap and the app-credentials Secret
 # that the web and task containers have no use for (settings, nginx_conf,
@@ -221,8 +295,8 @@
 # that refuses it) then stops the reconcile with the deployment as it was.
 #
 # Something before it may already have stopped the deployments: a change to
-# the managed database's StatefulSet (an operator upgrade changes its labels)
-# or a PostgreSQL upgrade, each of which records the replicas it stopped
+# the managed database's StatefulSet spec, which restarts it, or a PostgreSQL
+# upgrade, each of which records the replicas it stopped
 # (scale_down_deployment.yml). A migration that is refused puts those back,
 # rather than leave what ran before offline until the migration succeeds.
 - name: Migrate database to the latest schema
@@ -322,7 +396,7 @@
 - name: Apply deployment resources
   k8s:
     apply: yes
-    definition: "{{ lookup('template', 'deployments/{{ item }}.yaml.j2') }}"
+    definition: "{{ lookup('template', 'deployments/' ~ item ~ '.yaml.j2') }}"
   loop:
     - web
     - task
@@ -410,8 +484,10 @@
     - name: Update new resource pod name as a variable.
       set_fact:
         awx_web_pod_name: '{{ awx_web_pod["metadata"]["name"] | default("")}}'
+  # A web Deployment asked for no replicas has no pod to wait for.
   when:
     - this_deployment_result.changed
+    - web_replicas | int > 0 or (web_replicas == '' and replicas > 0)
 
 - name: Verify the resource pod name is populated.
   assert:

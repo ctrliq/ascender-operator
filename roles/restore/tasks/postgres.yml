@@ -19,7 +19,7 @@
     awx_postgres_database: "{{ pg_config['resources'][0]['data']['database'] | b64decode }}"
     awx_postgres_port: "{{ pg_config['resources'][0]['data']['port'] | b64decode }}"
     awx_postgres_host: "{{ pg_config['resources'][0]['data']['host'] | b64decode }}"
-    awx_postgres_type: "{{ pg_config['resources'][0]['data']['type'] | b64decode | default('unmanaged') }}"
+    awx_postgres_type: "{{ pg_config['resources'][0]['data']['type'] | default('unmanaged' | b64encode) | b64decode }}"
   no_log: "{{ no_log }}"
 
 - name: Set Default label selector for custom resource generated postgres
@@ -46,32 +46,60 @@
         postgres_pod_name: "{{ postgres_pod['resources'][0]['metadata']['name'] }}"
   when: awx_postgres_type == 'managed'
 
-- name: Check for presence of AWX Deployment
+- name: Find the deployment's Deployments
   k8s_info:
     api_version: apps/v1
     kind: Deployment
-    name: "{{ deployment_name }}-task"
     namespace: "{{ ansible_operator_meta.namespace }}"
-  register: this_deployment
+    label_selectors:
+      - 'app.kubernetes.io/part-of={{ deployment_name }}'
+      - 'app.kubernetes.io/managed-by={{ deployment_type }}-operator'
+      - 'app.kubernetes.io/component={{ deployment_type }}'
+  register: _deployments
+
+# Recorded as the installer's scale_down_deployment.yml records them, so the
+# installer starts them again afterwards, also when it does not manage their
+# replicas (web_manage_replicas or task_manage_replicas false). One already
+# recorded is the one to keep, not the zero it has now.
+- name: Record the replicas to restore on each Deployment before it is stopped
+  kubernetes.core.k8s:
+    state: patched
+    api_version: apps/v1
+    kind: Deployment
+    name: "{{ item.metadata.name }}"
+    namespace: "{{ ansible_operator_meta.namespace }}"
+    definition:
+      metadata:
+        annotations:
+          ascender.ansible.com/replicas-before-scale-down: "{{ item.spec.replicas | default(1) | string }}"
+  loop: "{{ _deployments.resources }}"
+  loop_control:
+    label: "{{ item.metadata.name }}"
+  when: "'ascender.ansible.com/replicas-before-scale-down' not in (item.metadata.annotations | default({}))"
 
 - name: Scale down Deployment for migration
   k8s_scale:
     api_version: apps/v1
     kind: Deployment
-    name: "{{ item }}"
+    name: "{{ item.metadata.name }}"
     namespace: "{{ ansible_operator_meta.namespace }}"
     replicas: 0
     wait: yes
-  loop:
-    - "{{ deployment_name }}-task"
-    - "{{ deployment_name }}-web"
-  when: this_deployment['resources'] | length
+  loop: "{{ _deployments.resources }}"
+  loop_control:
+    label: "{{ item.metadata.name }}"
 
 - name: Set full resolvable host name for postgres pod
   set_fact:
-    resolvable_db_host: '{{ (awx_postgres_type == "managed") | ternary(awx_postgres_host + "." + ansible_operator_meta.namespace + ".svc." + cluster_name, awx_postgres_host) }}'  # yamllint disable-line rule:line-length
+    # yamllint disable-line rule:line-length
+    resolvable_db_host: '{{ (awx_postgres_type == "managed") | ternary(awx_postgres_host + "." + ansible_operator_meta.namespace + ".svc" + (("." + cluster_name) if (cluster_name | default("", true) | length) else ""), awx_postgres_host) }}'
   no_log: "{{ no_log }}"
 
+# The dump is read from the claim rather than piped in, which lets pg_restore
+# load the tables and build the indexes in parallel jobs. Only a custom-format
+# archive, which starts with PGDMP, can be restored in parallel; the restore
+# script uses one job for any other, such as a tar archive from a backup whose
+# pg_dump_suffix chose -F tar.
 - name: Set pg_restore command
   set_fact:
     pg_restore: >-
@@ -129,7 +157,7 @@
 - name: Restore database dump to the new postgresql container
   k8s_exec:
     namespace: "{{ backup_pvc_namespace }}"
-    pod: "{{ ansible_operator_meta.name }}-db-management"
+    pod: "{{ ansible_operator_meta.name }}-db-management-restore"
     container: "{{ ansible_operator_meta.name }}-db-management"
     command: "bash -c {{ _pg_restore_script | quote }}"
   vars:
@@ -151,12 +179,21 @@
       echo keepalive_pid: $keepalive_pid
       set -e -o pipefail
       {{ pg_drop_create | default('') }}
-      cat {{ (backup_dir ~ '/tower.db') | quote }} | PGPASSWORD={{ awx_postgres_pass | string | quote }} {{ pg_restore }}
+      dump={{ (backup_dir ~ '/tower.db') | quote }}
+      jobs={{ [pg_restore_jobs | int, 1] | max }}
+      if [[ "$(head -c 5 "$dump")" != PGDMP ]]; then
+        jobs=1
+      fi
+      PGPASSWORD={{ awx_postgres_pass | string | quote }} {{ pg_restore }} --jobs "$jobs" "$dump"
       PG_RC=$?
       set +e +o pipefail
       exit $PG_RC
   register: data_migration
   no_log: "{{ no_log }}"
+  # k8s_exec reports the command's exit status in rc and does not fail on it,
+  # so a pg_restore that stops part way would otherwise be taken as a
+  # completed restore.
+  failed_when: data_migration.rc != 0
 
 # The installer runs the migration Job when the deployment's status does not
 # name the one that last completed, so forgetting it here has the Job look at

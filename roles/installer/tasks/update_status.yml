@@ -1,39 +1,6 @@
 ---
-- name: Update admin password status
-  operator_sdk.util.k8s_status:
-    api_version: '{{ api_version }}'
-    kind: "{{ kind }}"
-    name: "{{ ansible_operator_meta.name }}"
-    namespace: "{{ ansible_operator_meta.namespace }}"
-    status:
-      adminPasswordSecret: "{{ __admin_password_secret['resources'][0]['metadata']['name'] }}"
-
-- name: Update admin user status
-  operator_sdk.util.k8s_status:
-    api_version: '{{ api_version }}'
-    kind: "{{ kind }}"
-    name: "{{ ansible_operator_meta.name }}"
-    namespace: "{{ ansible_operator_meta.namespace }}"
-    status:
-      adminUser: "{{ admin_user }}"
-
-- name: Update postgres configuration status
-  operator_sdk.util.k8s_status:
-    api_version: '{{ api_version }}'
-    kind: "{{ kind }}"
-    name: "{{ ansible_operator_meta.name }}"
-    namespace: "{{ ansible_operator_meta.namespace }}"
-    status:
-      postgresConfigurationSecret: "{{ pg_config['resources'][0]['metadata']['name'] }}"
-
-- name: Update secret key status
-  operator_sdk.util.k8s_status:
-    api_version: '{{ api_version }}'
-    kind: "{{ kind }}"
-    name: "{{ ansible_operator_meta.name }}"
-    namespace: "{{ ansible_operator_meta.namespace }}"
-    status:
-      secretKeySecret: "{{ secret_key_secret_name }}"
+# Everything the reconcile has to report is gathered first and written to the
+# status in one update.
 
 # The web image has no shell to run a command in; the version it reports is
 # what its ping endpoint answers, which needs no login. A pod that is not
@@ -63,64 +30,49 @@
     - awx_web_pod_name != ''
     - awx_web_pod['status']['podIP'] | default('') | length > 0
 
-- name: Update version status
-  operator_sdk.util.k8s_status:
-    api_version: '{{ api_version }}'
-    kind: "{{ kind }}"
-    name: "{{ ansible_operator_meta.name }}"
-    namespace: "{{ ansible_operator_meta.namespace }}"
-    status:
-      version: "{{ instance_version.json.version | trim }}"
-  when:
-    - instance_version is not skipped
-    - instance_version is not failed
-    - instance_version.json.version | default('') | length > 0
-
-- name: Update image status
-  operator_sdk.util.k8s_status:
-    api_version: '{{ api_version }}'
-    kind: "{{ kind }}"
-    name: "{{ ansible_operator_meta.name }}"
-    namespace: "{{ ansible_operator_meta.namespace }}"
-    status:
-      image: "{{ _image }}"
-
-- block:
-    - name: Retrieve route URL
-      k8s_info:
-        api_version: 'route.openshift.io/v1'
-        kind: Route
-        namespace: '{{ ansible_operator_meta.namespace }}'
-        name: '{{ ansible_operator_meta.name }}'
-      register: route_url
-
-    - name: Update URL status
-      operator_sdk.util.k8s_status:
-        api_version: '{{ api_version }}'
-        kind: "{{ kind }}"
-        name: "{{ ansible_operator_meta.name }}"
-        namespace: "{{ ansible_operator_meta.namespace }}"
-        status:
-          URL: "https://{{ route_url['resources'][0]['status']['ingress'][0]['host'] }}"
-
+# A Route the router has not admitted yet has no host in its status; the URL
+# is set by a later reconcile. A URL set before is cleared while no Route
+# ingress is admitted (one rejected, or no Route any longer), rather than go
+# on advertising a host the router does not serve.
+- name: Retrieve route URL
+  k8s_info:
+    api_version: 'route.openshift.io/v1'
+    kind: Route
+    namespace: '{{ ansible_operator_meta.namespace }}'
+    name: '{{ ansible_operator_meta.name }}'
+  register: route_url
   when: ingress_type | lower == 'route'
 
-- name: Update migratedFromSecret status
+- name: Update the status
   operator_sdk.util.k8s_status:
     api_version: '{{ api_version }}'
     kind: "{{ kind }}"
     name: "{{ ansible_operator_meta.name }}"
     namespace: "{{ ansible_operator_meta.namespace }}"
-    status:
-      migratedFromSecret: "{{ tower_migrated_from_secret }}"
-  when: tower_migrated_from_secret is defined
-
-- name: Update upgradedPostgresVersion status
-  operator_sdk.util.k8s_status:
-    api_version: '{{ api_version }}'
-    kind: "{{ kind }}"
-    name: "{{ ansible_operator_meta.name }}"
-    namespace: "{{ ansible_operator_meta.namespace }}"
-    status:
-      upgradedPostgresVersion: "{{ upgraded_postgres_version | string }}"
-  when: upgraded_postgres_version is defined
+    status: >-
+      {{ _status
+         | combine({'version': _version} if _version | length > 0 else {})
+         | combine({'URL': ('https://' ~ _route_host) if _route_host | length > 0 else ''}
+                   if (_route_host | length > 0 or _previous_url | length > 0) else {})
+         | combine({'migratedFromSecret': tower_migrated_from_secret} if tower_migrated_from_secret is defined else {})
+         | combine({'upgradedPostgresVersion': upgraded_postgres_version | string} if upgraded_postgres_version is defined else {}) }}
+  vars:
+    _status:
+      adminPasswordSecret: "{{ __admin_password_secret['resources'][0]['metadata']['name'] }}"
+      adminUser: "{{ admin_user }}"
+      postgresConfigurationSecret: "{{ pg_config['resources'][0]['metadata']['name'] }}"
+      secretKeySecret: "{{ secret_key_secret_name }}"
+      image: "{{ _image }}"
+    _version: >-
+      {{ (instance_version.json.version | default('') | trim)
+         if (instance_version is not skipped and instance_version is not failed) else '' }}
+    # The host of an ingress the router admitted: a rejected Route (another
+    # Route has its host, say) still lists the host, with Admitted False.
+    _previous_url: "{{ this_awx['resources'][0]['status']['URL'] | default('') }}"
+    _route_host: >-
+      {{ (route_url['resources'][0]['status']['ingress'] | default([])
+          | subelements('conditions', skip_missing=True)
+          | selectattr('1.type', 'equalto', 'Admitted')
+          | selectattr('1.status', 'equalto', 'True')
+          | map(attribute='0.host') | first | default(''))
+         if (route_url is not skipped) else '' }}

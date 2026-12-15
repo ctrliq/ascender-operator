@@ -25,7 +25,14 @@ spec:
 {% endif %}
   rules:
 {% if not ingress_hosts %}
+{# host comes before http, so the websocket path below is still one of the
+   paths rather than a line after the host. #}
+{% if hostname %}
+    - host: {{ hostname }}
+      http:
+{% else %}
     - http:
+{% endif %}
         paths:
           - path: '{{ ingress_path }}'
             pathType: '{{ ingress_path_type }}'
@@ -34,9 +41,6 @@ spec:
                 name: '{{ ansible_operator_meta.name }}-service'
                 port:
                   number: 80
-{% if hostname %}
-      host: {{ hostname }}
-{% endif %}
 {% if ingress_controller|lower == "contour" %}
           - path: '{{ ingress_path.rstrip("/") }}/websocket'
             pathType: '{{ ingress_path_type }}'

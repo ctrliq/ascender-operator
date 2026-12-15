@@ -82,6 +82,10 @@
       "
   no_log: "{{ no_log }}"
   register: data_migration
+  # k8s_exec reports the command's exit status in rc and does not fail on it.
+  # A migration that stopped part way must not be recorded as done, or it is
+  # never attempted again.
+  failed_when: data_migration.rc != 0
 
 - name: Set flag signifying that this instance has been migrated
   set_fact:
