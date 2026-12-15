@@ -52,16 +52,8 @@
 
   - include_tasks: import_vars.yml
 
-  # Everything before here only reads; from here on the restore writes.
-  - name: Note that the restore has started changing the deployment
-    operator_sdk.util.k8s_status:
-      api_version: '{{ api_version }}'
-      kind: "{{ kind }}"
-      name: "{{ ansible_operator_meta.name }}"
-      namespace: "{{ ansible_operator_meta.namespace }}"
-      status:
-        deploymentModified: true
-
+  # secrets.yml notes the first change to the deployment, once it has read
+  # and checked the backup's Secrets and before it writes them.
   - include_tasks: secrets.yml
 
   - include_tasks: deploy_awx.yml
