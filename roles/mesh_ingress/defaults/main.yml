@@ -33,6 +33,11 @@ external_port: 443
 set_self_owneref: true
 
 _control_plane_ee_image: "ghcr.io/ctrliq/ascender-ee:{{ lookup('env', 'DEFAULT_AWX_VERSION') or 'latest' }}"
+
+# The web image, whose commands register the mesh ingress as an instance of
+# the deployment. The image the deployment itself runs is used when its
+# status names one.
+_default_web_image: "ghcr.io/ctrliq/ascender/ascender-web:{{ lookup('env', 'DEFAULT_AWX_VERSION') or 'latest' }}"
 _image_pull_policy: Always
 image_pull_secrets: []
 

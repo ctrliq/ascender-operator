@@ -8,6 +8,15 @@
     force: true
     wait: true
 
+# The finalizer passes the claim the backup was written to, from the backup's
+# status, as _finalizer_backup_claim. It has already checked that the claim
+# exists, and none is created for it. The spec's backup_pvc and
+# create_backup_pvc are extra vars, which no variable the finalizer sets can
+# override, so they are left alone here instead.
+- name: Note whether the backup is being removed
+  set_fact:
+    _finalizing: "{{ _finalizer_backup_claim is defined }}"
+
 # Check to make sure provided pvc exists, error loudly if not.  Otherwise, the management pod will just stay in pending state forever.
 - name: Check provided PVC exists
   k8s_info:
@@ -16,6 +25,7 @@
     namespace: "{{ backup_pvc_namespace }}"
   register: provided_pvc
   when:
+    - not _finalizing
     - backup_pvc != ''
 
 - name: Surface error to user
@@ -31,6 +41,7 @@
       fail:
         msg: "{{ backup_pvc }} does not exist, please create this pvc first or ensure create_backup_pvc is set to true (default) for automatic backup_pvc creation."
   when:
+    - not _finalizing
     - backup_pvc != ''
     - provided_pvc.resources | length == 0
     - not create_backup_pvc | bool
@@ -44,6 +55,10 @@
 - name: Set PVC to use for backup
   set_fact:
     backup_pvc: "{{ backup_pvc | default(_default_backup_pvc, true) }}"
+
+- name: Set the claim the management pod mounts
+  set_fact:
+    _db_management_claim: "{{ _finalizer_backup_claim if _finalizing else backup_pvc }}"
 
 - block:
     - name: Create PVC for backup
@@ -61,6 +76,7 @@
             namespace: "{{ backup_pvc_namespace }}"
             ownerReferences: null
   when:
+    - not _finalizing
     - (backup_pvc == '' or backup_pvc is not defined) or (create_backup_pvc | bool)
 
 - name: Set default postgres image
@@ -78,14 +94,6 @@
   set_fact:
     _postgres_image: "{{ _custom_postgres_image | default(lookup('env', 'RELATED_IMAGE_AWX_POSTGRES')) | default(_default_postgres_image, true) }}"
 
-- name: Create management pod from the template
-  k8s:
-    name: "{{ ansible_operator_meta.name }}-db-management"
-    kind: Pod
-    state: present
-    definition: "{{ lookup('template', 'management-pod.yml.j2') }}"
-    wait: true
-
 - name: Look up details for this deployment
   k8s_info:
     api_version: "{{ api_version }}"
@@ -93,3 +101,28 @@
     name: "{{ deployment_name }}"
     namespace: "{{ ansible_operator_meta.namespace }}"
   register: this_awx
+
+# The management pod runs the PostgreSQL image, which a private registry or a
+# mirror may only serve with the deployment's pull secrets. The backup's own
+# image_pull_secrets, when given, are used instead. The deployment's name
+# Secrets in its own namespace, so they are used only when the pod runs
+# there too; elsewhere the pod has its ServiceAccount's. Removing the backup
+# uses those the backup recorded, which still work once the deployment has
+# been deleted.
+- name: Note the pull secrets of the management pod
+  set_fact:
+    _db_management_pull_secrets: >-
+      {{ (image_pull_secrets | default([], true))
+         or (_recorded_pull_secrets if _finalizing else [])
+         or (_deployment_pull_secrets if backup_pvc_namespace == ansible_operator_meta.namespace else []) }}
+  vars:
+    _recorded_pull_secrets: "{{ this_backup.resources[0].status.managementPodPullSecrets | default([], true) }}"
+    _deployment_pull_secrets: "{{ (this_awx.resources[0].spec.image_pull_secrets | default([], true)) + ([this_awx.resources[0].spec.image_pull_secret] if (this_awx.resources[0].spec.image_pull_secret | default('', true)) else []) }}"
+
+- name: Create management pod from the template
+  k8s:
+    name: "{{ ansible_operator_meta.name }}-db-management"
+    kind: Pod
+    state: present
+    definition: "{{ lookup('template', 'management-pod.yml.j2') }}"
+    wait: true

@@ -90,6 +90,9 @@ rules:
       - patch
       - update
       - watch
+      # A migration or mesh ingress Job that failed is removed to run again,
+      # and the restore removes the migration Jobs from before it.
+      - delete
   - apiGroups:
       - monitoring.coreos.com
     resources:

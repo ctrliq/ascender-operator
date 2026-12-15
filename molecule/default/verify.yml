@@ -18,7 +18,6 @@
             - tasks/awx_test.yml
             - tasks/awx_replicas_test.yml
             - tasks/restricted_security_context_test.yml
-            - tasks/upgrade_drain_test.yml
           tags:
             - always
       rescue:

@@ -16,6 +16,8 @@ api_version: '{{ api_group }}/v1beta1'
 database_name: "{{ deployment_type }}"
 database_username: "{{ deployment_type }}"
 
+# Nothing the task container does needs privileges: project updates run in
+# the receptor sidecar beside it, and jobs in the pods of container groups.
 task_privileged: false
 service_type: ClusterIP
 ingress_type: none
@@ -245,10 +247,6 @@ admin_email: test@example.com
 #
 admin_password_secret: ''
 
-# Secret to lookup that provide the broadcast websocket key
-#
-broadcast_websocket_secret: ''
-
 # Secret to lookup that provide the secret key
 #
 secret_key_secret: ''
@@ -277,12 +275,17 @@ extra_volumes: ''
 #     emptyDir: {}
 postgres_extra_volumes: ''
 
-# Use these image versions for Ansible AWX.
+# Use these image versions for Ascender.
+#
+# The application is two images, one per deployment: `image` is the web
+# container's and `task_image` the task container's, both at `image_version`
+# unless `task_image_version` says otherwise. A `task_image` left unset
+# follows a custom `image` whose path ends in ascender-web.
 
-_image: ghcr.io/ctrliq/ascender
+_image: ghcr.io/ctrliq/ascender/ascender-web
+_task_image: ghcr.io/ctrliq/ascender/ascender-task
 _image_version: "{{ lookup('env', 'DEFAULT_AWX_VERSION') or 'latest' }}"
-_redis_image: ghcr.io/valkey-io/valkey
-_redis_image_version: 9-alpine
+
 _postgres_image: quay.io/sclorg/postgresql-18-c9s
 _postgres_image_version: latest
 image_pull_policy: IfNotPresent
@@ -326,15 +329,12 @@ web_readiness_period: 0
 task_liveness_period: 0
 task_readiness_period: 0
 
-task_args:
-  - /usr/bin/launch_awx_task.sh
+# The images start their own process (ascender-task, ascender-web); these
+# replace its arguments or the command itself.
+task_args: []
 task_command: []
-web_args:
-  - /usr/bin/launch_awx_web.sh
+web_args: []
 web_command: []
-rsyslog_args:
-  - /usr/bin/launch_awx_rsyslog.sh
-rsyslog_command: []
 
 task_resource_requirements:
   requests:
@@ -353,23 +353,17 @@ ee_resource_requirements:
 
 # TODO: validate default resource requirements
 
-# Customize cookie and schedule options
-csrf_cookie_secure: False
+# Whether cookies carry the Secure flag and responses the HSTS header. Leave
+# it off for a deployment reached over plain HTTP, or nobody can sign in.
 session_cookie_secure: False
 disable_all_schedules: False
 
+# Settings the deployment decides rather than the database: a list of
+# {setting, value}, the value as the API would take it.
+extra_settings: []
+
 # Assign a preexisting priority class to the control plane pods
 control_plane_priority_class: ''
-
-redis_resource_requirements:
-  requests:
-    cpu: 50m
-    memory: 64Mi
-
-rsyslog_resource_requirements:
-  requests:
-    cpu: 100m
-    memory: 128Mi
 
 init_container_resource_requirements:
   requests:
@@ -385,7 +379,6 @@ init_container_resource_requirements:
 #     value: bing
 task_extra_env: ''
 web_extra_env: ''
-rsyslog_extra_env: ''
 ee_extra_env: ''
 
 # Mount extra volumes on the AWX task/web containers. Specify as literal block.
@@ -395,7 +388,6 @@ ee_extra_env: ''
 #     mountPath: /some/path
 task_extra_volume_mounts: ''
 web_extra_volume_mounts: ''
-rsyslog_extra_volume_mounts: ''
 ee_extra_volume_mounts: ''
 postgres_extra_volume_mounts: ''
 
@@ -476,19 +468,12 @@ bundle_cacert_secret: ''
 #
 garbage_collect_secrets: false
 
-development_mode: false
-
 security_context_settings: {}
 postgres_security_context_settings: {}
 
 # Render pods to satisfy Pod Security Admission "restricted". Opt-in; false
 # keeps existing behavior. task_privileged and redis_capabilities still apply.
 restricted_security_context: false
-
-# Seconds to wait for the control nodes' running jobs to finish before rolling
-# the deployments to a new application version. Opt-in; 0 keeps existing
-# behavior. See roles/installer/tasks/drain_control_nodes.yml.
-upgrade_drain_timeout: 0
 
 # Set no_log settings on certain tasks
 no_log: true
@@ -503,9 +488,6 @@ additional_labels: []
 # Maintain some of the recommended `app.kubernetes.io/*` labels on the resource (self)
 set_self_labels: true
 
-# Disable web container's nginx ipv6 listener
-ipv6_disabled: false
-
 # Set hostAliases on deployments
 #       hostAliases:
 #       - ip: 10.10.0.10
@@ -515,21 +497,8 @@ host_aliases: ''
 
 receptor_log_level: info
 
-# NOTE: to increase this value, net.core.somaxconn must also be increased
-# see https://kubernetes.io/docs/tasks/administer-cluster/sysctl-cluster/#setting-sysctls-for-a-pod
-# Also see https://kubernetes.io/docs/tasks/administer-cluster/sysctl-cluster/#enabling-unsafe-sysctls for how
-# to allow setting this sysctl, which requires kubelet configuration to add to allowlist
-uwsgi_listen_queue_size: 128
-
-# NGINX default values
-nginx_worker_processes: 1
-nginx_worker_connections: "{{ uwsgi_listen_queue_size }}"
-nginx_worker_cpu_affinity: 'auto'
-nginx_listen_queue_size: "{{ uwsgi_listen_queue_size }}"
-
-extra_settings_files: {}
-
 # Time in seconds before a finished migration Job is automatically deleted.
-# Defaults to 1 day (86400 seconds). Set to 0 for immediate cleanup.
+# Defaults to 1 day (86400 seconds). It is kept a minute at least, for the
+# operator to see that it finished.
 # migration_job_ttl: 86400
 migration_job_ttl: 86400

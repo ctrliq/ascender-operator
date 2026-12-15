@@ -10,4 +10,7 @@
     status:
       backupDirectory: "{{ backup_dir }}"
       backupClaim: "{{ backup_pvc }}"
+      # Removing the backup starts a management pod too, possibly after
+      # the deployment it inherited these from is gone.
+      managementPodPullSecrets: "{{ _db_management_pull_secrets | default([]) }}"
   when: backup_complete
