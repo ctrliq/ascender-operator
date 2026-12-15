@@ -72,6 +72,37 @@
     - backup_pvc != ''
     - provided_pvc.resources | length == 0
 
+# Before restore pods were named <name>-db-management-restore, a failed
+# attempt left a pod named <name>-db-management, which can hold the backup
+# claim. A backup of the same name uses that name too, so the pod is removed
+# only when it belongs to this restore: by an ownerReference in the restore's
+# namespace, or by the operator-sdk annotations in any other.
+- name: Look up a management pod an earlier operator started for this restore
+  k8s_info:
+    kind: Pod
+    name: "{{ ansible_operator_meta.name }}-db-management"
+    namespace: "{{ backup_pvc_namespace }}"
+  register: _legacy_management_pod
+
+- name: Delete the management pod an earlier operator started for this restore
+  k8s:
+    name: "{{ ansible_operator_meta.name }}-db-management"
+    kind: Pod
+    namespace: "{{ backup_pvc_namespace }}"
+    state: absent
+    force: true
+    wait: true
+  vars:
+    _legacy_meta: "{{ _legacy_management_pod.resources[0].metadata }}"
+    _legacy_annotations: "{{ _legacy_meta.annotations | default({}) }}"
+  when:
+  - _legacy_management_pod.resources | length > 0
+  - (_legacy_meta.ownerReferences | default([])
+       | selectattr('uid', 'equalto', this_restore.resources[0].metadata.uid) | list | length > 0)
+    or (_legacy_annotations['operator-sdk/primary-resource'] | default('')
+          == ansible_operator_meta.namespace ~ '/' ~ ansible_operator_meta.name
+        and (_legacy_annotations['operator-sdk/primary-resource-type'] | default('')).startswith(kind ~ '.'))
+
 - name: Delete any existing management pod
   k8s:
     name: "{{ ansible_operator_meta.name }}-db-management-restore"
