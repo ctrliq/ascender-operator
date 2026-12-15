@@ -74,7 +74,7 @@
 
 - name: Delete any existing management pod
   k8s:
-    name: "{{ ansible_operator_meta.name }}-restore-db-management"
+    name: "{{ ansible_operator_meta.name }}-db-management-restore"
     kind: Pod
     namespace: "{{ backup_pvc_namespace }}"
     state: absent
@@ -116,7 +116,7 @@
 
 - name: Create management pod from the template
   k8s:
-    name: "{{ ansible_operator_meta.name }}-restore-db-management"
+    name: "{{ ansible_operator_meta.name }}-db-management-restore"
     kind: Pod
     state: present
     definition: "{{ lookup('template', 'management-pod.yml.j2') }}"
@@ -125,7 +125,7 @@
 - name: Check to make sure backup directory exists on PVC
   k8s_exec:
     namespace: "{{ backup_pvc_namespace }}"
-    pod: "{{ ansible_operator_meta.name }}-restore-db-management"
+    pod: "{{ ansible_operator_meta.name }}-db-management-restore"
     container: "{{ ansible_operator_meta.name }}-db-management"
     command: >-
       bash -c "stat {{ backup_dir }}"
