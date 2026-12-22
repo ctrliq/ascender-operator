@@ -10,7 +10,7 @@ metadata:
   labels:
 {# A label's value is at most 63 characters; a longer name is valid for the
    MeshIngress, whose deletion still runs this Job. #}
-    app.kubernetes.io/name: '{{ ansible_operator_meta.name[:63] }}'
+    app.kubernetes.io/name: '{{ ansible_operator_meta.name[:63] | regex_replace('[-_.]+$', '') }}'
 spec:
   template:
     metadata:
