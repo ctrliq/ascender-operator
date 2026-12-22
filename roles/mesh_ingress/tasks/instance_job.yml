@@ -27,11 +27,13 @@
 # context, the pull secrets and where the pod may be scheduled. The name is
 # therefore taken from the whole Job as it renders, so that any such change
 # makes a new Job instead of an update Kubernetes refuses, and from the
-# database it runs against.
+# database it runs against. A Job's name is at most 63 characters, as its
+# pods' job-name label is: the mesh ingress's name is shortened to fit, never
+# the hash, which is what tells one Job from the next.
 - name: Name the Job after what it is
   set_fact:
     # yamllint disable-line rule:line-length
-    _instance_job_name: "{{ ansible_operator_meta.name }}-{{ _instance_job_purpose }}-{{ ([lookup('template', 'instance_job.yml.j2', template_vars={'_instance_job_name': ''}), _database_migration_uid] | to_json | sha1)[:10] }}"
+    _instance_job_name: "{{ ansible_operator_meta.name[:63 - (_instance_job_purpose | length) - 12] }}-{{ _instance_job_purpose }}-{{ ([lookup('template', 'instance_job.yml.j2', template_vars={'_instance_job_name': ''}), _database_migration_uid] | to_json | sha1)[:10] }}"
 
 - name: Look for the Job from an earlier attempt
   k8s_info:
