@@ -69,6 +69,8 @@ spec:
   service_type: NodePort
   nodeport_port: 30080
 ```
+
+With `ingress_type: route` and `route_tls_termination_mechanism: Passthrough`, the web container serves only HTTPS. The NodePort then goes to HTTPS on port 8053, so connect to it with `https://`.
 #### Ingress Type
 
 By default, the Ascender Operator is not opinionated and won't force a specific ingress type on you. So, when the `ingress_type` is not specified, it will default to `none` and nothing ingress-wise will be created.

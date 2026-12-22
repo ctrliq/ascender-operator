@@ -6,14 +6,14 @@ metadata:
   namespace: {{ $.Release.Namespace }}
 {{- with $.Values.AWX.postgres }}
 stringData:
-  host: {{ .host }}
+  host: {{ .host | quote }}
   port: {{ .port | quote }}
-  database: {{ .dbName }}
-  username: {{ .username }}
-  password: {{ .password }}
-  sslmode: {{ .sslmode }}
-  target_session_attrs: {{ .target_session_attrs | default "any" }}
-  type: {{ .type }}
+  database: {{ .dbName | quote }}
+  username: {{ .username | quote }}
+  password: {{ .password | quote }}
+  sslmode: {{ .sslmode | quote }}
+  target_session_attrs: {{ .target_session_attrs | default "any" | quote }}
+  type: {{ .type | quote }}
 type: Opaque
 {{- end }}
 {{- end }}

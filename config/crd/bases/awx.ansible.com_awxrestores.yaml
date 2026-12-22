@@ -57,7 +57,7 @@ spec:
                 type: boolean
                 default: false
               cluster_name:
-                description: Cluster name
+                description: The cluster's DNS domain, appended to the managed database's host name (by default the name ends in .svc)
                 type: string
               backup_name:
                 description: AWXBackup object name
@@ -114,6 +114,11 @@ spec:
                 - never
                 - IfNotPresent
                 - ifnotpresent
+              image_pull_secrets:
+                description: Image pull secrets for the database management pod; by default those of the deployment
+                type: array
+                items:
+                  type: string
               db_management_pod_node_selector:
                 description: nodeSelector for the Postgres pods to backup
                 type: string
@@ -134,6 +139,11 @@ spec:
                 description: Force drop the database before restoring. USE WITH CAUTION!
                 type: boolean
                 default: false
+              pg_restore_jobs:
+                description: Number of parallel jobs pg_restore uses to restore the database, each a connection to it
+                type: integer
+                minimum: 1
+                default: 4
           status:
             type: object
             x-kubernetes-preserve-unknown-fields: true
@@ -154,4 +164,10 @@ spec:
                 type: array
               restoreComplete:
                 description: Restore process complete
+                type: boolean
+              restoreFailed:
+                description: The last attempt at the restore failed before it changed the deployment; it is retried and cleared when the next attempt starts
+                type: boolean
+              deploymentModified:
+                description: An attempt at the restore has begun writing the backup's Secrets, the deployment's CR or its database; the installer holds the deployment until a restore completes
                 type: boolean

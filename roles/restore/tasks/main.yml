@@ -31,11 +31,29 @@
   - additional_labels | length
   - this_restore['resources'][0]['metadata']['labels']
 
+# The installer holds the deployment's reconcile while a restore of it is in
+# progress. restoreFailed tells it one is not: it is set when an attempt
+# fails and cleared when the next one starts. It is set only while no
+# attempt has changed the deployment: once one has written the backup's
+# Secrets, the deployment's CR or its database, the deployment may hold part
+# of the backup, and it is held until a restore completes rather than be
+# started on a mix of the two.
 - block:
+  - name: Note that an attempt at the restore has started
+    operator_sdk.util.k8s_status:
+      api_version: '{{ api_version }}'
+      kind: "{{ kind }}"
+      name: "{{ ansible_operator_meta.name }}"
+      namespace: "{{ ansible_operator_meta.namespace }}"
+      status:
+        restoreFailed: false
+
   - include_tasks: init.yml
 
   - include_tasks: import_vars.yml
 
+  # secrets.yml notes the first change to the deployment, once it has read
+  # and checked the backup's Secrets and before it writes them.
   - include_tasks: secrets.yml
 
   - include_tasks: deploy_awx.yml
@@ -46,7 +64,50 @@
     set_fact:
       tower_restore_complete: True
 
-  - include_tasks: cleanup.yml
+  rescue:
+  - name: Look up whether an attempt has started changing the deployment
+    k8s_info:
+      api_version: "{{ api_version }}"
+      kind: "{{ kind }}"
+      name: "{{ ansible_operator_meta.name }}"
+      namespace: "{{ ansible_operator_meta.namespace }}"
+    register: _failed_restore
+
+  - name: Note that the attempt at the restore failed
+    operator_sdk.util.k8s_status:
+      api_version: '{{ api_version }}'
+      kind: "{{ kind }}"
+      name: "{{ ansible_operator_meta.name }}"
+      namespace: "{{ ansible_operator_meta.namespace }}"
+      status:
+        restoreFailed: true
+    when: not (_failed_restore.resources[0].status.deploymentModified | default(false) | bool)
+
+  - name: Fail the reconcile, so the restore is attempted again
+    fail:
+      msg: "{{ ansible_failed_result.msg | default('The restore failed.') }}"
+
+  # Whether or not the restore succeeded: the next attempt starts a
+  # management pod of its own, and the temp files hold the backup's Secrets.
+  # The temp files are removed even when deleting the pod fails.
+  always:
+  - block:
+    - name: Delete the management pod
+      k8s:
+        name: "{{ ansible_operator_meta.name }}-db-management-restore"
+        kind: Pod
+        namespace: "{{ backup_pvc_namespace }}"
+        state: absent
+        force: true
+    always:
+    - name: Remove the temp files the backup was read into
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ tmp_spec.path | default('') }}"
+        - "{{ tmp_secrets.path | default('') }}"
+      when: item | length > 0
 
   when:
   - this_restore['resources'][0]['status']['restoreComplete'] is not defined

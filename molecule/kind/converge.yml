@@ -38,4 +38,14 @@
       tags:
         - always
 
+    - name: Load awx task image into kind cluster
+      command: kind load docker-image --name osdk-test '{{ awx_task_image }}:{{ awx_version }}'
+      register: result
+      changed_when: '"not yet present" in result.stdout'
+      when:
+        - awx_task_image is defined
+        - awx_task_image != ''
+      tags:
+        - always
+
 - import_playbook: ../default/converge.yml

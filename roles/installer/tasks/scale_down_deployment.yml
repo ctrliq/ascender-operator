@@ -10,6 +10,28 @@
       - 'app.kubernetes.io/component={{ deployment_type }}'
   register: _deployments
 
+# The replicas each Deployment had are recorded on it before it is stopped,
+# and the record removed once it has been started again (resources
+# configuration), or put back if the migration that comes between is refused.
+# A reconcile that ends in between leaves the Deployment at zero, and the
+# record is then the only place its replicas are still known, so one already
+# recorded is not overwritten with the zero it has now.
+- name: Record the replicas to restore on each Deployment before it is stopped
+  kubernetes.core.k8s:
+    state: patched
+    api_version: apps/v1
+    kind: Deployment
+    name: "{{ item.metadata.name }}"
+    namespace: "{{ ansible_operator_meta.namespace }}"
+    definition:
+      metadata:
+        annotations:
+          ascender.ansible.com/replicas-before-scale-down: "{{ item.spec.replicas | default(1) | string }}"
+  loop: "{{ _deployments.resources }}"
+  loop_control:
+    label: "{{ item.metadata.name }}"
+  when: "'ascender.ansible.com/replicas-before-scale-down' not in (item.metadata.annotations | default({}))"
+
 - name: Scale down Deployment for migration
   kubernetes.core.k8s_scale:
     api_version: apps/v1

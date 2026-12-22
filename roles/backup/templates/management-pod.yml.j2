@@ -18,6 +18,12 @@ spec:
       type: RuntimeDefault
 {% endif %}
 {% endif %}
+{% if _db_management_pull_secrets | default([]) | length > 0 %}
+  imagePullSecrets:
+{% for secret in _db_management_pull_secrets %}
+    - name: {{ secret | to_json }}
+{% endfor %}
+{% endif %}
   containers:
   - name: {{ ansible_operator_meta.name }}-db-management
     image: "{{ _postgres_image }}"
@@ -45,6 +51,6 @@ spec:
   volumes:
     - name: {{ ansible_operator_meta.name }}-backup
       persistentVolumeClaim:
-        claimName: "{{ backup_pvc }}"
+        claimName: "{{ _db_management_claim }}"
         readOnly: false
   restartPolicy: Never

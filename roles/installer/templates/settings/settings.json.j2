@@ -1,0 +1,28 @@
+{#- The settings the deployment decides, which the web and task containers
+    read from ASCENDER_SETTINGS_FILE: the database does not override them and
+    the API does not change them, as it was for /etc/tower/settings.py.
+
+    extra_settings follow the operator's own, so they may replace them, as
+    they did when both were lines of one Python file. A value given as a
+    string was a piece of Python there ("'DEBUG'", "500", "True", "None");
+    a Python literal is taken as what it says, and any other string as the
+    text it is. A value given as YAML is taken as it is. -#}
+{%- set _settings = {
+  'IS_K8S': true,
+  'ASCENDER_AUTO_DEPROVISION_INSTANCES': true,
+  'DISABLE_ALL_SCHEDULES': disable_all_schedules | bool,
+  'RECEPTOR_LOG_LEVEL': receptor_log_level,
+  'GLOBAL_JOB_EXECUTION_ENVIRONMENTS': ee_images,
+  'CONTROL_PLANE_EXECUTION_ENVIRONMENT': _control_plane_ee_image,
+} -%}
+{%- if ldap_password_secret and ldap_bind_password is defined -%}
+{%- set _ = _settings.update({'AUTH_LDAP_BIND_PASSWORD': ldap_bind_password}) -%}
+{%- endif -%}
+{%- for item in extra_settings | default([]) -%}
+{%- if item.value is string -%}
+{%- set _ = _settings.update({item.setting: item.value | python_literal}) -%}
+{%- else -%}
+{%- set _ = _settings.update({item.setting: item.value}) -%}
+{%- endif -%}
+{%- endfor -%}
+{{ _settings | to_nice_json }}

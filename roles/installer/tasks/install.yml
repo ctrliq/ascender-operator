@@ -1,4 +1,13 @@
 ---
+# Both of these can refuse the spec, and they come before anything else so
+# that a refusal leaves the deployment exactly as it was: the first task
+# after them already removes a Deployment.
+- name: Check the spec asks for nothing this operator cannot deploy
+  include_tasks: check_supported.yml
+
+- name: Include set_images tasks
+  include_tasks: set_images.yml
+
 - name: Delete old deployment for before installing during upgrade
   k8s:
     kind: Deployment
@@ -68,12 +77,6 @@
 - name: Include admin password configuration tasks
   include_tasks: admin_password_configuration.yml
 
-- name: Include broadcast websocket configuration tasks
-  include_tasks: broadcast_websocket_configuration.yml
-
-- name: Include set_images tasks
-  include_tasks: set_images.yml
-
 - name: Include database configuration tasks
   include_tasks: database_configuration.yml
 
@@ -83,38 +86,33 @@
   - ingress_type | lower == 'route'
   - route_tls_secret != ''
 
+# Only a restore of this deployment that is still in progress holds it up: one
+# of another deployment in the namespace, one that has completed and one whose
+# last attempt failed before changing the deployment (until it is attempted
+# again) do not. One that failed after writing the backup's Secrets, the
+# deployment's CR or its database may have left part of the backup in the
+# deployment, and it holds the deployment up as one in progress. A wait that
+# runs out fails the reconcile, and the next one waits again, rather than
+# configure the deployment over a restore that has not finished.
 - name: Wait for a restore of this deployment to complete
   kubernetes.core.k8s_info:
     api_version: "{{ api_version }}"
     kind: "{{ restore_kind }}"
     namespace: "{{ ansible_operator_meta.namespace }}"
   register: restore_status_check
-  until:
-  # yamllint disable-line rule:line-length
-  - (restore_status_check.resources | length == 0) or (restore_status_check.resources | selectattr('spec.deployment_name', 'equalto', ansible_operator_meta.name) | map(attribute='status') | selectattr('restoreComplete', 'defined') | map(attribute='restoreComplete') | list | length > 0)
+  until: >-
+    restore_status_check.resources
+    | selectattr('spec.deployment_name', 'defined')
+    | selectattr('spec.deployment_name', 'equalto', ansible_operator_meta.name)
+    | rejectattr('status.restoreComplete', 'defined')
+    | rejectattr('status.restoreFailed', 'true')
+    | list | length == 0
   delay: 10
   retries: 8640
-  ignore_errors: yes
   changed_when: false
 
 - name: Include resources configuration tasks
   include_tasks: resources_configuration.yml
-
-- name: Migrate database to the latest schema
-  include_tasks: migrate_schema.yml
-  when: awx_web_pod_name != ''
-
-- name: Initialize Django
-  include_tasks: initialize_django.yml
-  when: awx_web_pod_name != ''
-
-- name: Enable optional metrics-utility
-  include_tasks: enable_metrics_utility.yml
-  when: _metrics_utility_enabled | bool
-
-- name: Enable optional metrics-utility for Redhat Console
-  include_tasks: enable_metrics_utility_console.yml
-  when: _metrics_utility_console_enabled | bool
 
 - name: Update status variables
   include_tasks: update_status.yml

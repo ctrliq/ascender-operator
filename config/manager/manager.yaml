@@ -19,6 +19,18 @@ spec:
       control-plane: controller-manager
   replicas: 1
   revisionHistoryLimit: 2
+  # An operator from before the leader election id became ascender-operator
+  # holds a different lease from this one, so the two would not wait for each
+  # other: during a rolling update both would be active, reconciling the same
+  # deployments against different specs. Stopping the old pod before the new
+  # one starts keeps it to one at a time.
+  #
+  # An operator Deployment applied before has the rollingUpdate field the API
+  # server defaulted for it, which an apply that only changes type keeps, and
+  # Recreate forbids. The null removes it.
+  strategy:
+    type: Recreate
+    rollingUpdate: null
   template:
     metadata:
       annotations:
@@ -34,7 +46,7 @@ spec:
       containers:
       - args:
         - --leader-elect
-        - --leader-election-id=awx-operator
+        - --leader-election-id=ascender-operator
         image: controller:latest
         imagePullPolicy: IfNotPresent
         name: ascender-manager

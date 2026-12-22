@@ -1,0 +1,10 @@
+{#- The connection string the web and task containers read. The user and the
+    password are percent-encoded, slashes included (urlencode leaves those),
+    or one holding @ : / ? # or % would split the URL in the wrong place. An
+    IPv6 address is bracketed. The CA of verify-ca and verify-full is the
+    system trust store, which the bundle certificate is mounted into. -#}
+{%- set _query = ['sslmode=' ~ (awx_postgres_sslmode | urlencode)] -%}
+{%- if awx_postgres_target_session_attrs -%}
+{%- set _ = _query.append('target_session_attrs=' ~ (awx_postgres_target_session_attrs | urlencode)) -%}
+{%- endif -%}
+postgres://{{ awx_postgres_user | urlencode | replace('/', '%2F') }}:{{ awx_postgres_pass | urlencode | replace('/', '%2F') }}@{{ ('[' ~ awx_postgres_host ~ ']') if ':' in awx_postgres_host else awx_postgres_host }}:{{ awx_postgres_port }}/{{ awx_postgres_database | urlencode | replace('/', '%2F') }}?{{ _query | join('&') }}

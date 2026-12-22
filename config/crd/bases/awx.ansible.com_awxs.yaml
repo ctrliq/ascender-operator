@@ -82,7 +82,7 @@ spec:
                 maxLength: 255
                 pattern: '^[a-zA-Z0-9][-a-zA-Z0-9]{0,253}[a-zA-Z0-9]$'
               broadcast_websocket_secret:
-                description: Secret where the broadcast websocket secret can be found
+                description: '(Deprecated) No effect. The web containers relay websocket messages through the database and share no secret'
                 type: string
                 maxLength: 255
                 pattern: '^[a-zA-Z0-9][-a-zA-Z0-9]{0,253}[a-zA-Z0-9]$'
@@ -117,7 +117,7 @@ spec:
                 description: The Ingress API version to use
                 type: string
               ingress_path:
-                description: The ingress path used to reach the deployed service
+                description: 'The ingress path used to reach the deployed service. Only / is supported; the web container serves from the root of its host name'
                 type: string
               ingress_path_type:
                 description: The ingress path type for the deployed service
@@ -174,7 +174,7 @@ spec:
                 description: Annotations to add to the HTTPRoute
                 type: string
               api_urlpattern_prefix:
-                description: An optional configuration to add a prefix in the API URL path
+                description: '(Unsupported) The web container serves the API at /api/ only; a deployment that sets this is refused'
                 type: string
               loadbalancer_protocol:
                 description: Protocol to use for the loadbalancer
@@ -199,7 +199,7 @@ spec:
                 description: The DNS to use to points to the instance
                 type: string
               route_tls_termination_mechanism:
-                description: The secure TLS termination mechanism to use
+                description: 'The secure TLS termination mechanism to use. With passthrough the web container serves HTTPS itself, with route_tls_secret'
                 type: string
                 default: Edge
                 enum:
@@ -235,11 +235,11 @@ spec:
                 description: topology rule(s) for the web pods
                 type: string
               termination_grace_period_seconds:
-                description: Optional duration in seconds pods needs to terminate gracefully
+                description: 'Seconds the task pod is given to terminate (default 45, at least 20). A stopping task container hands its jobs over within 15 seconds less than this'
                 type: integer
                 format: int32
               upgrade_drain_timeout:
-                description: Seconds to wait for the control nodes' running jobs to finish before rolling to a new application version. 0 does not wait.
+                description: '(Deprecated) No effect. A stopping task container hands its running jobs over itself; see termination_grace_period_seconds'
                 type: integer
                 format: int32
                 default: 0
@@ -1375,10 +1375,16 @@ spec:
                     type: object
                 type: object
               image:
-                description: Registry path to the application container to use
+                description: 'Registry path to the web container image (ascender-web) to use'
                 type: string
               image_version:
-                description: Application container image version to use
+                description: 'Web and task container image version to use'
+                type: string
+              task_image:
+                description: Registry path to the task container image (ascender-task) to use. Unset, it follows an image whose path ends in ascender-web
+                type: string
+              task_image_version:
+                description: Task container image version to use, when it differs from image_version
                 type: string
               ee_images:
                 description: Registry path to the Execution Environment container to use
@@ -1531,7 +1537,7 @@ spec:
                     type: object
                 type: object
               redis_resource_requirements:
-                description: Resource requirements for the redis container
+                description: '(Deprecated) No effect. There is no redis container'
                 properties:
                   requests:
                     properties:
@@ -1557,7 +1563,7 @@ spec:
                     type: object
                 type: object
               rsyslog_resource_requirements:
-                description: Resource requirements for the rsyslog container
+                description: '(Deprecated) No effect. There is no rsyslog container; the web and task containers ship logs themselves'
                 properties:
                   requests:
                     properties:
@@ -1638,17 +1644,17 @@ spec:
                 default: 5
                 format: int32
               task_liveness_initial_delay:
-                description: Initial delay before starting liveness checks on task pod
+                description: '(Deprecated) No effect. The task container has nothing to probe'
                 type: integer
                 default: 5
                 format: int32
               web_liveness_period:
-                description: Time period in seconds between each liveness check for the web pod
+                description: 'Time period in seconds between each liveness check for the web pod (a TCP connection to its port)'
                 type: integer
                 default: 0
                 format: int32
               task_liveness_period:
-                description: Time period in seconds between each liveness check for the task pod
+                description: '(Deprecated) No effect. The task container has nothing to probe'
                 type: integer
                 default: 0
                 format: int32
@@ -1658,7 +1664,7 @@ spec:
                 default: 3
                 format: int32
               task_liveness_failure_threshold:
-                description: Number of consecutive failure events to identify failure of task pod
+                description: '(Deprecated) No effect. The task container has nothing to probe'
                 type: integer
                 default: 3
                 format: int32
@@ -1668,7 +1674,7 @@ spec:
                 default: 1
                 format: int32
               task_liveness_timeout:
-                description: Number of seconds to wait for a probe response from task pod
+                description: '(Deprecated) No effect. The task container has nothing to probe'
                 type: integer
                 default: 1
                 format: int32
@@ -1688,7 +1694,7 @@ spec:
                 default: 0
                 format: int32
               task_readiness_period:
-                description: Time period in seconds between each readiness check for the task pod
+                description: 'Time period in seconds between each readiness check for the task pod (ascender-task check_instance_ready)'
                 type: integer
                 default: 0
                 format: int32
@@ -1737,10 +1743,12 @@ spec:
                 items:
                   type: string
               rsyslog_args:
+                description: '(Deprecated) No effect. There is no rsyslog container; the web and task containers ship logs themselves'
                 type: array
                 items:
                   type: string
               rsyslog_command:
+                description: '(Deprecated) No effect. There is no rsyslog container; the web and task containers ship logs themselves'
                 type: array
                 items:
                   type: string
@@ -1749,6 +1757,7 @@ spec:
               web_extra_env:
                 type: string
               rsyslog_extra_env:
+                description: '(Deprecated) No effect. There is no rsyslog container; the web and task containers ship logs themselves'
                 type: string
               ee_extra_env:
                 type: string
@@ -1765,31 +1774,31 @@ spec:
                 description: Specify volume mounts to be added to Postgres container
                 type: string
               uwsgi_listen_queue_size:
-                description: Set the socket listen queue size for uwsgi
+                description: '(Deprecated) No effect. There is no uwsgi'
                 type: integer
               nginx_worker_processes:
-                description: Set the number of workers for nginx
+                description: '(Deprecated) No effect. There is no nginx; the web container serves requests itself'
                 type: integer
               nginx_worker_connections:
-                description: Set the number of connections per worker for nginx
+                description: '(Deprecated) No effect. There is no nginx; the web container serves requests itself'
                 type: integer
               nginx_worker_cpu_affinity:
-                description: Set the CPU affinity for nginx workers
+                description: '(Deprecated) No effect. There is no nginx; the web container serves requests itself'
                 type: string
               nginx_listen_queue_size:
-                description: Set the socket listen queue size for nginx (defaults to same as uwsgi)
+                description: '(Deprecated) No effect. There is no nginx; the web container serves requests itself'
                 type: integer
               rsyslog_extra_volume_mounts:
-                description: Specify volume mounts to be added to the Rsyslog container
+                description: '(Deprecated) No effect. There is no rsyslog container; the web and task containers ship logs themselves'
                 type: string
               redis_image:
-                description: Registry path to the redis container to use
+                description: '(Deprecated) No effect. There is no redis container'
                 type: string
               redis_image_version:
-                description: Redis container image version to use
+                description: '(Deprecated) No effect. There is no redis container'
                 type: string
               redis_capabilities:
-                description: Redis container capabilities
+                description: '(Deprecated) No effect. There is no redis container'
                 type: array
                 items:
                   type: string
@@ -1891,21 +1900,21 @@ spec:
                 description: Specify extra volumes to add to the application pod
                 type: string
               postgres_keepalives:
-                description: Controls whether client-side TCP keepalives are used for Postgres connections.
+                description: '(Deprecated) No effect. The web and task containers keep their database connections alive themselves'
                 default: true
                 type: boolean
               postgres_keepalives_count:
-                description: Controls the number of TCP keepalives that can be lost before the client's connection to the server is considered dead.
+                description: '(Deprecated) No effect. The web and task containers keep their database connections alive themselves'
                 type: integer
                 default: 5
                 format: int32
               postgres_keepalives_idle:
-                description: Controls the number of seconds of inactivity after which TCP should send a keepalive message to the server.
+                description: '(Deprecated) No effect. The web and task containers keep their database connections alive themselves'
                 type: integer
                 default: 5
                 format: int32
               postgres_keepalives_interval:
-                description: Controls the number of seconds after which a TCP keepalive message that is not acknowledged by the server should be retransmitted.
+                description: '(Deprecated) No effect. The web and task containers keep their database connections alive themselves'
                 type: integer
                 default: 5
                 format: int32
@@ -1913,13 +1922,13 @@ spec:
                 description: Path where the trusted CA bundle is available
                 type: string
               development_mode:
-                description: If the deployment should be done in development mode
+                description: '(Deprecated) No effect. The web and task containers have no development mode to mount source into'
                 type: boolean
               ldap_cacert_secret:
                 description: Secret where can be found the LDAP trusted Certificate Authority Bundle
                 type: string
               ldap_password_secret:
-                description: Secret where can be found the LDAP bind password
+                description: 'Secret where can be found the LDAP bind password, which becomes the AUTH_LDAP_BIND_PASSWORD setting'
                 type: string
               bundle_cacert_secret:
                 description: Secret where can be found the trusted Certificate Authority Bundle
@@ -1949,10 +1958,10 @@ spec:
                 default: ReadWriteMany
                 type: string
               csrf_cookie_secure:
-                description: Set csrf cookie secure mode for web
+                description: '(Deprecated) No effect. The CSRF cookie follows session_cookie_secure'
                 type: string
               session_cookie_secure:
-                description: Set session cookie secure mode for web
+                description: 'Whether cookies carry the Secure flag and responses the HSTS header. Leave it off for a deployment reached over plain HTTP'
                 type: string
               disable_all_schedules:
                 description: Disable all schedules in the application after deployment
@@ -1965,7 +1974,7 @@ spec:
                 description: Set log level of receptor service
                 type: string
               extra_settings:
-                description: Extra settings to specify for AWX
+                description: 'Settings the deployment decides rather than the database, each a setting and its value as the API would take it'
                 items:
                   properties:
                     setting:
@@ -1975,7 +1984,7 @@ spec:
                   type: object
                 type: array
               extra_settings_files:
-                description: Extra ConfigMaps or Secrets of settings files to specify for AWX
+                description: '(Deprecated) No effect. The web and task containers read no Python settings files; use extra_settings'
                 properties:
                   configmaps:
                     items:
@@ -2022,51 +2031,51 @@ spec:
                 items:
                   type: string
               ipv6_disabled:
-                description: Disable web container's nginx ipv6 listener
+                description: '(Deprecated) No effect. There is no nginx; the web container listens on every address the pod has'
                 type: boolean
                 default: false
               metrics_utility_enabled:
-                description: Enable metrics utility
+                description: '(Deprecated) No effect. metrics-utility is part of the Python image and is not deployed'
                 type: boolean
                 default: false
               metrics_utility_image:
-                description: Metrics-Utility Image
+                description: '(Deprecated) No effect. metrics-utility is part of the Python image and is not deployed'
                 type: string
               metrics_utility_image_version:
-                description: Metrics-Utility Image Version
+                description: '(Deprecated) No effect. metrics-utility is part of the Python image and is not deployed'
                 type: string
               metrics_utility_image_pull_policy:
-                description: Metrics-Utility Image PullPolicy
+                description: '(Deprecated) No effect. metrics-utility is part of the Python image and is not deployed'
                 type: string
               metrics_utility_configmap:
-                description: Metrics-Utility ConfigMap
+                description: '(Deprecated) No effect. metrics-utility is part of the Python image and is not deployed'
                 type: string
               metrics_utility_secret:
-                description: Metrics-Utility Secret
+                description: '(Deprecated) No effect. metrics-utility is part of the Python image and is not deployed'
                 type: string
               metrics_utility_cronjob_gather_schedule:
-                description: Metrics-Utility Gather Data CronJob Schedule
+                description: '(Deprecated) No effect. metrics-utility is part of the Python image and is not deployed'
                 type: string
                 default: '@hourly'
               metrics_utility_cronjob_report_schedule:
-                description: Metrics-Utility Report CronJob Schedule
+                description: '(Deprecated) No effect. metrics-utility is part of the Python image and is not deployed'
                 type: string
                 default: '@monthly'
               metrics_utility_ship_target:
-                description: Metrics-Utility Ship Target
+                description: '(Deprecated) No effect. metrics-utility is part of the Python image and is not deployed'
                 type: string
               metrics_utility_pvc_claim:
-                description: Metrics-Utility PVC Claim
+                description: '(Deprecated) No effect. metrics-utility is part of the Python image and is not deployed'
                 type: string
               metrics_utility_pvc_claim_size:
-                description: Metrics-Utility PVC Claim Size
+                description: '(Deprecated) No effect. metrics-utility is part of the Python image and is not deployed'
                 type: string
                 default: 5Gi
               metrics_utility_pvc_claim_storage_class:
-                description: Metrics-Utility PVC Claim Storage Class
+                description: '(Deprecated) No effect. metrics-utility is part of the Python image and is not deployed'
                 type: string
               metrics_utility_console_enabled:
-                description: Enable metrics utility shipping to Red Hat Hybrid Cloud Console
+                description: '(Deprecated) No effect. metrics-utility is part of the Python image and is not deployed'
                 type: boolean
                 default: false
             type: object
@@ -2088,7 +2097,7 @@ spec:
                 description: Postgres Configuration secret name of the deployed instance
                 type: string
               broadcastWebsocketSecret:
-                description: Broadcast websocket secret name of the deployed instance
+                description: (Deprecated) Not set any more; kept for instances deployed before
                 type: string
               secretKeySecret:
                 description: Secret key secret name of the deployed instance
@@ -2098,6 +2107,12 @@ spec:
                 type: string
               upgradedPostgresVersion:
                 description: Status to indicate that the database has been upgraded to the version in the status
+                type: string
+              migrationJobKey:
+                description: Identifies what the migration Job that last completed for this instance depended on
+                type: string
+              migrationJobUid:
+                description: The uid of the migration Job that last completed for this instance, which changes each time the database is migrated or checked again
                 type: string
               version:
                 description: Version of the deployed instance

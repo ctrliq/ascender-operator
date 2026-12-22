@@ -44,6 +44,9 @@
     set_fact:
       backup_complete: true
 
+  # Whether or not the backup succeeded: the next attempt starts a management
+  # pod of its own.
+  always:
   - include_tasks: cleanup.yml
 
   when:

@@ -12,6 +12,11 @@ on:
 jobs:
   promote:
     runs-on: ubuntu-latest
+    # Retagging the staged image is a push to ghcr.io, which the token may
+    # only do when it is given the permission here.
+    permissions:
+      packages: write
+      contents: read
     steps:
       - name: Set GitHub Env vars for workflow_dispatch event
         if: ${{ github.event_name == 'workflow_dispatch' }}
