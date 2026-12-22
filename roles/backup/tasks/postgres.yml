@@ -107,8 +107,12 @@
       -p {{ awx_postgres_port | string | quote }}
       -c {{ precreate_partitions_sql | quote }}
   when: precreate_partition_hours | int > 0
+  register: _precreate_partitions
   no_log: "{{ no_log }}"
   changed_when: false
+  # k8s_exec reports the command's exit status in rc and does not fail on it,
+  # so the backup would otherwise go on without the partitions.
+  failed_when: _precreate_partitions.rc != 0
 
 - name: Set pg_dump command
   set_fact:
