@@ -91,7 +91,9 @@
 # last attempt failed before changing the deployment (until it is attempted
 # again) do not. One that failed after writing the backup's Secrets, the
 # deployment's CR or its database may have left part of the backup in the
-# deployment, and it holds the deployment up as one in progress.
+# deployment, and it holds the deployment up as one in progress. A wait that
+# runs out fails the reconcile, and the next one waits again, rather than
+# configure the deployment over a restore that has not finished.
 - name: Wait for a restore of this deployment to complete
   kubernetes.core.k8s_info:
     api_version: "{{ api_version }}"
@@ -107,7 +109,6 @@
     | list | length == 0
   delay: 10
   retries: 8640
-  ignore_errors: yes
   changed_when: false
 
 - name: Include resources configuration tasks
