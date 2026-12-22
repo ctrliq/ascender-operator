@@ -209,8 +209,11 @@
     api_version: batch/v1
     kind: Job
     namespace: '{{ ansible_operator_meta.namespace }}'
+    # The name label holds a shortened name, which another deployment's may
+    # share; part-of holds the whole one.
     label_selectors:
       - 'app.kubernetes.io/name={{ deployment_name[:53] }}-migration'
+      - 'app.kubernetes.io/part-of={{ deployment_name }}'
   register: _previous_migration_jobs
 
 - name: Remove the migration Jobs that ran against the database before the restore
