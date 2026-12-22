@@ -13,7 +13,8 @@ spec:
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: '{{ ansible_operator_meta.name }}-instance-job'
+{# A label's value is at most 63 characters. #}
+        app.kubernetes.io/name: '{{ ansible_operator_meta.name[:50] }}-instance-job'
     spec:
 {% if restricted_security_context | bool %}
       securityContext:
