@@ -73,9 +73,13 @@
     _migration_job_key: "{{ ([_image, _task_image, _migration_job_execution_environments, _migration_job_database, _migration_job_registry_credentials, lookup('template', 'jobs/migration.yaml.j2', template_vars={'_migration_job_name': ''})] | to_json | sha1)[:10] }}"
   no_log: "{{ no_log }}"
 
+# A Job's name is at most 63 characters, as its pods' job-name label is. The
+# resource's name is shortened to fit, never the key, which is what tells one
+# Job from the next; the restore finds the Jobs by label, not by name.
 - name: Name the migration Job after what it depends on
   set_fact:
-    _migration_job_name: "{{ ansible_operator_meta.name }}-migration-{{ _migration_job_key }}"
+    # yamllint disable-line rule:line-length
+    _migration_job_name: "{{ ansible_operator_meta.name[:63 - ('-migration-' | length) - (_migration_job_key | length)] }}-migration-{{ _migration_job_key }}"
 
 - name: Look up details for this deployment
   k8s_info:
