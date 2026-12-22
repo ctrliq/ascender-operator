@@ -210,7 +210,7 @@
     kind: Job
     namespace: '{{ ansible_operator_meta.namespace }}'
     label_selectors:
-      - 'app.kubernetes.io/name={{ deployment_name }}-migration'
+      - 'app.kubernetes.io/name={{ deployment_name[:53] }}-migration'
   register: _previous_migration_jobs
 
 - name: Remove the migration Jobs that ran against the database before the restore
