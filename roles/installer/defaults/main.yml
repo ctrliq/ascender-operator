@@ -441,7 +441,11 @@ projects_existing_claim: ''
 postgres_extra_args: ''
 #
 # Define postgresql.conf configurations
-postgres_extra_settings: []
+postgres_extra_settings:
+  - setting: max_connections
+    value: 1000
+  - setting: shared_buffers
+    value: 256MB
 
 postgres_data_volume_init: false
 postgres_init_container_commands: |
