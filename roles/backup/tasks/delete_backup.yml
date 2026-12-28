@@ -11,4 +11,6 @@
       bash -c {{ ('rm -rf ' ~ (_remove_backup_dir | quote)) | quote }}
   register: _remove_backup_dir_result
   # k8s_exec reports the command's exit status in rc and does not fail on it.
-  failed_when: _remove_backup_dir_result.rc | default(0) != 0
+  # A failure to run the command at all comes back without an rc, and
+  # failed_when replaces the module's own verdict, so that counts as failed.
+  failed_when: _remove_backup_dir_result.rc | default(1) != 0
