@@ -210,6 +210,16 @@ spec:
         path: backupDirectory
         x-descriptors:
         - urn:alm:descriptor:com.tectonic.ui:text
+      - description: The directory a backup attempt is writing to, until it completes
+        displayName: Pending Backup Directory
+        path: pendingBackupDirectory
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:text
+      - description: Persistent volume claim name of the pending backup directory
+        displayName: Pending Backup Claim
+        path: pendingBackupClaim
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:text
       version: v1beta1
     - description: Restore a previous awx deployment from an AWXBackup. The deployment
         name you provide will be the name of the new AWX CR that will be created.
@@ -1210,6 +1220,16 @@ spec:
       - description: The directory that data is backed up to on the PVC
         displayName: Backup Directory
         path: backupDirectory
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:text
+      - description: The directory a backup attempt is writing to, until it completes
+        displayName: Pending Backup Directory
+        path: pendingBackupDirectory
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:text
+      - description: Persistent volume claim name of the pending backup directory
+        displayName: Pending Backup Claim
+        path: pendingBackupClaim
         x-descriptors:
         - urn:alm:descriptor:com.tectonic.ui:text
       version: v1beta1

@@ -57,6 +57,43 @@
   set_fact:
     backup_dir: "/backups/tower-openshift-backup-{{ now }}"
 
+# An earlier attempt that was cut off, before it could remove what it wrote,
+# left its directory recorded as pending. This attempt replaces it. One on
+# another claim, which only a change of backup_pvc between attempts makes, is
+# out of this management pod's reach and is no longer tracked once this
+# attempt records its own.
+- name: Note the directory an earlier attempt left pending
+  set_fact:
+    _previous_pending_dir: "{{ this_backup['resources'][0]['status']['pendingBackupDirectory'] | default('', true) }}"
+
+# Its record is replaced by this attempt's own, just below.
+- name: Remove the directory an earlier attempt left pending
+  include_tasks: delete_backup.yml
+  vars:
+    _remove_backup_dir: "{{ _previous_pending_dir }}"
+  when:
+    - _previous_pending_dir | length > 0
+    - (this_backup['resources'][0]['status']['pendingBackupClaim'] | default('', true)) == backup_pvc
+
+# Recorded before anything is written there, so that a directory this attempt
+# leaves behind is always found again: by this attempt if it fails, by the
+# next attempt, or by the finalizer. The pull secrets are recorded too, which
+# the finalizer's management pod needs if the deployment is gone by then.
+- name: Record the directory this attempt writes to
+  operator_sdk.util.k8s_status:
+    api_version: '{{ api_version }}'
+    kind: "{{ kind }}"
+    name: "{{ ansible_operator_meta.name }}"
+    namespace: "{{ ansible_operator_meta.namespace }}"
+    status:
+      pendingBackupDirectory: "{{ backup_dir }}"
+      pendingBackupClaim: "{{ backup_pvc }}"
+      managementPodPullSecrets: "{{ _db_management_pull_secrets | default([]) }}"
+
+- name: Note that this attempt's directory is recorded
+  set_fact:
+    _backup_dir_recorded: true
+
 - name: Set full resolvable host name for postgres pod
   set_fact:
     resolvable_db_host: '{{ (awx_postgres_type == "managed") | ternary(awx_postgres_host + "." + ansible_operator_meta.namespace + ".svc", awx_postgres_host) }}'  # yamllint disable-line rule:line-length

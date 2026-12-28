@@ -78,6 +78,11 @@ you can pass that via the `postgres_label_selector` variable to make sure the po
 It is also possible to tie the lifetime of the backup files to that of the AWXBackup resource object. To do that you can set the
 `clean_backup_on_delete` value to true. This will delete the `backupDirectory` on the pvc associated with the AWXBackup object deleted.
 
+A backup attempt that fails removes the directory it was writing before the attempt is retried, whatever
+`clean_backup_on_delete` is set to. While an attempt runs, its directory is recorded in the `pendingBackupDirectory`
+and `pendingBackupClaim` status, so that one left behind by an attempt that was cut off, for example by a restart
+of the operator, is removed by the next attempt or when the AWXBackup object is deleted.
+
 ```
 clean_backup_on_delete: true
 ```
