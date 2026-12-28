@@ -67,11 +67,11 @@ The name of the backup directory can be found as a status on your AWXBackup obje
 
 ```bash
 $ kubectl get awxbackup awxbackup1 -o jsonpath="{.items[0].status.backupDirectory}"
-/backups/tower-openshift-backup-2021-04-02-03:25:08
+/backups/tower-openshift-backup-2021-04-02-032508-3f6b1c2e-8d4a-4b7e-9c1f-5a2d7e9b0c41
 ```
 
 ```
-backup_dir: '/backups/tower-openshift-backup-2021-04-02-03:25:08'
+backup_dir: '/backups/tower-openshift-backup-2021-04-02-032508-3f6b1c2e-8d4a-4b7e-9c1f-5a2d7e9b0c41'
 ```
 
 
@@ -98,7 +98,7 @@ If the awxbackup object no longer exists, it is still possible to restore from t
 
 ```
 backup_pvc: myoldtower-backup-claim
-backup_dir: /backups/tower-openshift-backup-2021-04-02-03:25:08
+backup_dir: /backups/tower-openshift-backup-2021-04-02-032508-3f6b1c2e-8d4a-4b7e-9c1f-5a2d7e9b0c41
 ```
 
 Variable to define Pull policy.You can pass other options like `Always`, `always`, `Never`, `never`, `IfNotPresent`, `ifnotpresent`.

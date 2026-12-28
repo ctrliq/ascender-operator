@@ -53,9 +53,15 @@
   set_fact:
     now: '{{ lookup("pipe", "date +%F-%H%M%S") }}'
 
+# Backups of one deployment share its claim by default, and the operator
+# reconciles several backup objects at once, so two backups started in the
+# same second would otherwise share a directory, and a failed attempt would
+# remove the other's. The backup object's UID tells them apart. The attempts
+# of one backup object run one after another, and each starts its own
+# management pod first, so no two of them start in the same second.
 - name: Set backup directory name
   set_fact:
-    backup_dir: "/backups/tower-openshift-backup-{{ now }}"
+    backup_dir: "/backups/tower-openshift-backup-{{ now }}-{{ this_backup['resources'][0]['metadata']['uid'] }}"
 
 # An earlier attempt that was cut off, before it could remove what it wrote,
 # left its directory recorded as pending. This attempt replaces it. One on
