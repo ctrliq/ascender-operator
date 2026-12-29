@@ -32,6 +32,17 @@ kubectl apply -f ascender-demo.yml
 
 An automation mesh ingress is declared the same way, using [`ascendermeshingress-demo.yml`](./ascendermeshingress-demo.yml) as the starting point.
 
+## What a deployment is made of
+
+The operator runs Ascender as two deployments, each a single application container:
+
+- **web**: `ascender-web`, the REST API and the user interface on one port
+- **task**: `ascender-task`, the dispatcher that runs jobs in the pods of container groups, beside a receptor sidecar that runs project updates and connects the automation mesh
+
+Both read the PostgreSQL database the operator provisions, or an external one. Before the two start, a **migration Job** runs the web image's own commands: it creates the schema in an empty database, checks that an existing one is at the level this version needs, and seeds a new deployment with its administrator, execution environments and preload data.
+
+A deployment made by an earlier operator, on the single Python image, is upgraded in place; [Moving to the web and task containers](./docs/upgrade/python-to-go.md) covers what to check first.
+
 ## Configuration
 
 Deployment options are set as fields on the custom resource rather than as operator settings. The `config/` directory holds the CRDs, RBAC, and manager manifests, and `.helm/starter` holds the chart used for Helm-based installs.

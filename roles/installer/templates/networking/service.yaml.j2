@@ -13,7 +13,9 @@ metadata:
 {% endif %}
 spec:
   ports:
-{% if service_type | lower == "nodeport" %}
+{# Behind a passthrough Route the web container serves HTTPS only, on 8053. #}
+{% set _web_tls = ingress_type | lower == 'route' and route_tls_termination_mechanism | lower == 'passthrough' %}
+{% if service_type | lower == "nodeport" and not _web_tls %}
     - port: 80
       protocol: TCP
       targetPort: 8052
@@ -21,19 +23,34 @@ spec:
 {% if nodeport_port is defined %}
       nodePort: {{ nodeport_port }}
 {% endif %}
-{% elif service_type | lower != 'loadbalancer' and loadbalancer_protocol | lower != 'https' %}
+{% elif service_type | lower not in ['nodeport', 'loadbalancer'] %}
     - port: 80
       protocol: TCP
       targetPort: 8052
       name: http
 {% endif %}
-{% if ingress_type | lower == 'route' and route_tls_termination_mechanism | lower == 'passthrough' %}
+{% if _web_tls %}
     - port: 443
       protocol: TCP
       targetPort: 8053
       name: https
+{# A NodePort service then takes its configured port to HTTPS, as nothing
+   listens for HTTP. #}
+{% if service_type | lower == "nodeport" and nodeport_port is defined %}
+      nodePort: {{ nodeport_port }}
 {% endif %}
-{% if service_type | lower == 'loadbalancer' and loadbalancer_protocol | lower == 'https' %}
+{% endif %}
+{# The port above already has the name https (and the number 443), so the
+   load balancer's port goes to 8053 under a name of its own, and is left
+   out when it is that same port. #}
+{% if service_type | lower == 'loadbalancer' and _web_tls %}
+{% if loadbalancer_port | int != 443 %}
+    - port: {{ loadbalancer_port }}
+      protocol: TCP
+      targetPort: 8053
+      name: lb-https
+{% endif %}
+{% elif service_type | lower == 'loadbalancer' and loadbalancer_protocol | lower == 'https' %}
     - port: {{ loadbalancer_port }}
       protocol: TCP
       targetPort: 8052
@@ -53,7 +70,7 @@ spec:
 {% elif service_type | lower == "loadbalancer" %}
   type: LoadBalancer
 {% if loadbalancer_ip is defined and loadbalancer_ip | length %}
-  loadbalancerip: '{{ loadbalancer_ip }}'
+  loadBalancerIP: '{{ loadbalancer_ip }}'
 {% endif %}
 {% if loadbalancer_class is defined and loadbalancer_class | length %}
   loadBalancerClass: {{ loadbalancer_class }}

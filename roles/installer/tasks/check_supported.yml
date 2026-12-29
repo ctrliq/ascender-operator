@@ -1,0 +1,45 @@
+---
+# The web container serves the API and the user interface itself, on one
+# port, where the Python deployment had nginx in front of them. What nginx
+# did and the web container does not is refused here, before anything is
+# applied, so a deployment that relies on it keeps running as it is rather
+# than being rolled into one that cannot be reached.
+
+- name: Refuse a path other than the root
+  fail:
+    # yamllint disable-line rule:line-length
+    msg: "ingress_path is {{ ingress_path }}, but the web container serves from the root of its host name and has no setting to serve from below a path. Nothing has been changed. Give the deployment a host name of its own and leave ingress_path at /."
+  when: ingress_path | default('/', true) != '/'
+
+- name: Refuse an API path prefix
+  fail:
+    # yamllint disable-line rule:line-length
+    msg: "api_urlpattern_prefix is {{ api_urlpattern_prefix }}, but the web container serves the API at /api/ only. Nothing has been changed. Remove api_urlpattern_prefix from the spec."
+  when: api_urlpattern_prefix | default('', true) | length > 0
+
+# What is left of the spec that the web and task containers have no use
+# for. It is not a reason to refuse a deployment, but nobody should have to
+# find out from behaviour that it stopped applying.
+- name: List the fields of the spec that no longer apply
+  set_fact:
+    _settings_without_effect: >-
+      {{ (['extra_settings_files'] if (extra_settings_files | default({}) | length) else [])
+         + (['upgrade_drain_timeout'] if (upgrade_drain_timeout | default(0) | int > 0) else [])
+         + (['metrics_utility_enabled'] if (metrics_utility_enabled | default(false) | bool) else []) }}
+
+- name: Warn about the fields of the spec that no longer apply
+  debug:
+    # yamllint disable-line rule:line-length
+    msg: "These fields of the spec have no effect on the web and task containers and are ignored: {{ _settings_without_effect | join(', ') }}. See docs/upgrade/python-to-go.md."
+  when: _settings_without_effect | length > 0
+
+# Behind a passthrough Route the web container serves HTTPS itself, with the
+# certificate in route_tls_secret.
+- name: Refuse a passthrough Route without its certificate
+  fail:
+    # yamllint disable-line rule:line-length
+    msg: "route_tls_termination_mechanism is passthrough, which leaves TLS to the web container, and route_tls_secret, the certificate it would serve, is not set. Nothing has been changed. Set route_tls_secret, or use edge termination."
+  when:
+    - ingress_type | lower == 'route'
+    - route_tls_termination_mechanism | lower == 'passthrough'
+    - route_tls_secret | default('', true) | length == 0

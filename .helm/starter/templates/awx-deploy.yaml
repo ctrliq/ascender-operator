@@ -12,8 +12,11 @@ spec:
 {{- include "spec.secrets" $ }}
 {{- /* Include raw map from the values file spec */}}
 {{ .spec | toYaml | indent 2 }}
-{{- /* Provide security context defaults */}}
-  {{- if not (hasKey .spec "security_context_settings") }}
+{{- /* Provide security context defaults. Not where the pods are to meet the
+     restricted Pod Security Standard: the operator merges these over its own
+     non-root settings, and a pod that must not run as root with user 0 does
+     not start. */}}
+  {{- if and (not (hasKey .spec "security_context_settings")) (not .spec.restricted_security_context) }}
   security_context_settings:
     runAsGroup: 0
     runAsUser: 0

@@ -48,9 +48,20 @@ Create the secret with CLI:
     --from-file=bundle-ca.crt=<PATH/TO/YOUR/CA/PEM/FILE>
 ```
 
+#### How the certificates are used
+
+The web and task processes trust every certificate in `/etc/pki/tls/certs`
+beside the system bundle, and the operator mounts these there: `bundle-ca.crt`
+into both containers, `ldap-ca.crt` into the web container, which is the one
+that talks to LDAP. In the task pod the bundle is also extracted into the
+system trust store, for git, the receptor sidecar and the migration Job.
+
 * LDAP BIND DN Password secret
 
 ```
 # kubectl create secret generic <resourcename>-ldap-password \
     --from-literal=ldap-password=<your_ldap_dn_password>
 ```
+
+The password becomes the `AUTH_LDAP_BIND_PASSWORD` setting, as a setting the
+deployment decides: see [Extra Settings](./extra-settings.md).

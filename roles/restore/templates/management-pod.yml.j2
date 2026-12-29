@@ -2,7 +2,7 @@
 apiVersion: v1
 kind: Pod
 metadata:
-  name: {{ ansible_operator_meta.name }}-db-management
+  name: {{ ansible_operator_meta.name }}-db-management-restore
   namespace: "{{ backup_pvc_namespace }}"
   labels:
     {{ lookup("template", "../common/templates/labels/common.yaml.j2") | indent(width=4) | trim }}
@@ -15,6 +15,12 @@ spec:
 {% endif %}
     seccompProfile:
       type: RuntimeDefault
+{% endif %}
+{% if _db_management_pull_secrets | default([]) | length > 0 %}
+  imagePullSecrets:
+{% for secret in _db_management_pull_secrets %}
+    - name: {{ secret | to_json }}
+{% endfor %}
 {% endif %}
   containers:
   - name: {{ ansible_operator_meta.name }}-db-management
@@ -37,8 +43,8 @@ spec:
       {{ restore_resource_requirements | to_nice_yaml(indent=2) | indent(width=6, first=False) }}
 {%- endif %}
 {% if db_management_pod_node_selector %}
-      nodeSelector:
-        {{ db_management_pod_node_selector | indent(width=8) }}
+  nodeSelector:
+    {{ db_management_pod_node_selector | indent(width=4) }}
 {% endif %}
   volumes:
     - name: {{ ansible_operator_meta.name }}-backup

@@ -7,14 +7,47 @@
     namespace: "{{ ansible_operator_meta.namespace }}"
   register: this_backup
 
+# A completed backup is in backupDirectory on backupClaim, and is removed when
+# clean_backup_on_delete is set. An attempt that never completed, because the
+# operator stopped before it could remove what it wrote, is in
+# pendingBackupDirectory on pendingBackupClaim. That is never a usable backup,
+# so it is removed whatever clean_backup_on_delete says. At most one of the
+# two is set: the status update that records a completed backup clears the
+# pending one.
+- name: Choose the backup directory to remove
+  set_fact:
+    _finalizer_backup_dir: "{{ _completed_dir if (_remove_completed | bool) else _pending_dir }}"
+    _finalizer_backup_claim: "{{ _completed_claim if (_remove_completed | bool) else _pending_claim }}"
+  vars:
+    _status: "{{ this_backup['resources'][0]['status'] | default({}, true) }}"
+    _completed_dir: "{{ _status.backupDirectory | default('', true) }}"
+    _completed_claim: "{{ _status.backupClaim | default('', true) }}"
+    _pending_dir: "{{ _status.pendingBackupDirectory | default('', true) }}"
+    _pending_claim: "{{ _status.pendingBackupClaim | default('', true) }}"
+    _remove_completed: "{{ clean_backup_on_delete | bool and _completed_dir | length > 0 }}"
+
+# A claim that is gone took the backup with it: there is nothing to remove,
+# and one is not created just to remove nothing from it.
+- name: Look up the claim the backup was written to
+  k8s_info:
+    kind: PersistentVolumeClaim
+    name: "{{ _finalizer_backup_claim }}"
+    namespace: "{{ backup_pvc_namespace }}"
+  register: _backup_claim
+  when:
+    - _finalizer_backup_claim | length > 0
+    - _finalizer_backup_dir | length > 0
+
 - block:
     - include_tasks: init.yml
 
-    - include_tasks: delete_backup.yml
+    - name: Remove the backup directory
+      include_tasks: delete_backup.yml
+      vars:
+        _remove_backup_dir: "{{ _finalizer_backup_dir }}"
 
+  always:
     - include_tasks: cleanup.yml
-  vars:
-    backup_dir: "{{ this_backup['resources'][0]['status']['backupDirectory'] | default() }}"
   when:
-    - clean_backup_on_delete
-    - backup_dir | length > 0
+    - _backup_claim is not skipped
+    - _backup_claim['resources'] | length > 0

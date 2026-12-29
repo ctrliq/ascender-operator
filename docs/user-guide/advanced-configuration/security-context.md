@@ -4,8 +4,8 @@ It is possible to modify some `SecurityContext` proprieties of the various deplo
 
 | Name                               | Description                                  | Default |
 | ---------------------------------- | -------------------------------------------- | ------- |
-| security_context_settings          | SecurityContext for Task and Web deployments | {}      |
-| postgres_security_context_settings | SecurityContext for Task and Web deployments | {}      |
+| security_context_settings          | Pod-level SecurityContext for Task and Web deployments | {}      |
+| postgres_security_context_settings | Container-level SecurityContext for the managed PostgreSQL | {}      |
 | restricted_security_context        | Make operator-managed pods Pod Security Admission `restricted` compliant | false   |
 
 
@@ -14,11 +14,12 @@ Example configuration securityContext for the Task and Web deployments:
 ```yaml
 spec:
   security_context_settings:
-    allowPrivilegeEscalation: false
-    capabilities:
-        drop:
-        - ALL
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
 ```
+
+`security_context_settings` is set on the pods, so it takes the fields of a pod's `securityContext`. Fields that belong to a container, such as `allowPrivilegeEscalation` and `capabilities`, are not valid there and Kubernetes drops them without an error. To set those on every container, use `restricted_security_context`, described below.
 
 
 ```yaml
@@ -37,7 +38,7 @@ spec:
   restricted_security_context: true
 ```
 
-`task_privileged` and `redis_capabilities` are still honored, and `security_context_settings` is merged last so it overrides these defaults. The managed postgres is made compliant for its default image; for a different image set `runAsUser` via `postgres_security_context_settings`, or use an external database.
+`task_privileged` is still honored, and `security_context_settings` is merged last so it overrides these defaults. The managed postgres is made compliant for its default image; for a different image set `runAsUser` via `postgres_security_context_settings`, or use an external database.
 
 On OpenShift, `runAsUser` and `fsGroup` are omitted so the cluster's SCC assigns them from the namespace's allocated range; `runAsNonRoot` and the `RuntimeDefault` seccomp profile are still applied. This avoids the pod being rejected for requesting a fixed UID/GID outside that range.
 

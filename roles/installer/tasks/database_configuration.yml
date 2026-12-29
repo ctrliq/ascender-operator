@@ -117,10 +117,16 @@
 
 # It is possible that N-2 postgres pods may still be present in the namespace from previous upgrades.
 # So we have to take that into account and preferentially set the most recent one.
+# Only the database pods, rather than every pod running in the namespace; the
+# name below picks this deployment's out of them. Every PostgreSQL this
+# operator has deployed carries the label, as the old Service the upgrade
+# looks up by it does.
 - name: Get the old postgres pod (N-1)
   k8s_info:
     kind: Pod
     namespace: "{{ ansible_operator_meta.namespace }}"
+    label_selectors:
+      - app.kubernetes.io/component=database
     field_selectors:
       - status.phase=Running
   register: _running_pods
@@ -191,16 +197,30 @@
     - (_previous_upgraded_pg_version | default(false)) | ternary(_previous_upgraded_pg_version | int < supported_pg_version, true)
     - old_postgres_pod | length  # If empty, then old pg pod has been removed and we can assume the upgrade is complete
 
+# The deployments are stopped while PostgreSQL restarts, which it does only
+# when the StatefulSet's spec changes. A change to its labels alone, such as
+# the operator version an operator upgrade writes there, leaves the database
+# running and is not a reason to stop anything. The spec's generation tells
+# the two apart: metadata changes do not move it.
+#
+# Only the apply is in the block below: its rescue stops the deployment and
+# PostgreSQL to recreate the StatefulSet, which a failure to read it, or to
+# stop the deployment, is no reason to do.
+- name: Read the PostgreSQL StatefulSet as it was
+  k8s_info:
+    api_version: apps/v1
+    kind: StatefulSet
+    name: "{{ ansible_operator_meta.name }}-postgres-{{ supported_pg_version }}"
+    namespace: "{{ ansible_operator_meta.namespace }}"
+  register: _postgres_statefulset_before
+  when: managed_database
+
 - block:
     - name: Create Database if no database is specified
       k8s:
         apply: true
         definition: "{{ lookup('template', 'statefulsets/postgres.yaml.j2') }}"
       register: create_statefulset_result
-
-    - name: Scale down Deployment for migration
-      include_tasks: scale_down_deployment.yml
-      when: create_statefulset_result.changed
 
   rescue:
     - name: Scale down Deployment for migration
@@ -238,20 +258,31 @@
         definition: "{{ lookup('template', 'statefulsets/postgres.yaml.j2') }}"
   when: managed_database
 
+- name: Read the PostgreSQL StatefulSet as it is now
+  k8s_info:
+    api_version: apps/v1
+    kind: StatefulSet
+    name: "{{ ansible_operator_meta.name }}-postgres-{{ supported_pg_version }}"
+    namespace: "{{ ansible_operator_meta.namespace }}"
+  register: _postgres_statefulset_after
+  when:
+    - managed_database
+    - create_statefulset_result is changed
+
+- name: Scale down Deployment for migration
+  include_tasks: scale_down_deployment.yml
+  when:
+    - managed_database
+    - create_statefulset_result is changed
+    - >-
+      (_postgres_statefulset_before.resources | length == 0) or
+      (_postgres_statefulset_before.resources[0].metadata.generation
+       != _postgres_statefulset_after.resources[0].metadata.generation | default(0))
+
 - name: Set Default label selector for custom resource generated postgres
   set_fact:
     postgres_label_selector: "app.kubernetes.io/instance=postgres-{{ supported_pg_version }}-{{ ansible_operator_meta.name }}"
   when: postgres_label_selector is not defined
-
-- name: Get the postgres pod information
-  k8s_info:
-    kind: Pod
-    namespace: "{{ ansible_operator_meta.namespace }}"
-    label_selectors:
-      - "{{ postgres_label_selector }}"
-    field_selectors:
-      - status.phase=Running
-  register: postgres_pod
 
 - name: Wait for Database to initialize if managed DB
   k8s_info:
@@ -270,14 +301,7 @@
   retries: 60
   when: managed_database
 
-- name: Look up details for this deployment
-  k8s_info:
-    api_version: "{{ api_version }}"
-    kind: "{{ kind }}"
-    name: "{{ ansible_operator_meta.name }}"
-    namespace: "{{ ansible_operator_meta.namespace }}"
-  register: this_awx
-
+# this_awx, as read above: nothing in between writes the status.
 - name: Migrate data from old Openshift instance
   import_tasks: migrate_data.yml
   when:

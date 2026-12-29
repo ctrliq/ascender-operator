@@ -7,7 +7,7 @@ on:
         description: 'Version to stage'
         required: true
       default_awx_version:
-        description: 'Will be injected as the DEFAULT_AWX_VERSION build arg.'
+        description: 'Will be injected as the DEFAULT_AWX_VERSION build arg: the ascender-web and ascender-task image tag.'
         required: true
       confirm:
         description: 'Are you sure? Set this to yes.'

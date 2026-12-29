@@ -14,7 +14,12 @@ objects are named by a kustomize prefix, which moved from `awx-operator-` to
 names it is given, so an upgrade leaves eleven old objects beside eleven new ones,
 including a second operator Deployment. This deletes the old set.
 
-- Once per namespace that runs an operator, after upgrading it there.
+- Once per namespace that runs an operator, before upgrading it there to an
+  operator that deploys the `ascender-web` and `ascender-task` containers. That
+  operator elects its leader under `ascender-operator`, not `awx-operator`, so an
+  old Deployment left running beside it is a second active operator, reconciling
+  the same deployments back to the Python containers. Scale the old one to zero if
+  it cannot be removed yet.
 - Takes a namespace and nothing else. It removes that namespace's old objects, and
   a cluster-wide `awx-operator-*` role or binding only once nothing else on the
   cluster still binds it, so another namespace still on the old operator keeps

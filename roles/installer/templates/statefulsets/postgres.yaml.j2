@@ -13,7 +13,6 @@ metadata:
     app.kubernetes.io/part-of: '{{ ansible_operator_meta.name }}'
     app.kubernetes.io/managed-by: '{{ deployment_type }}-operator'
     app.kubernetes.io/operator-version: '{{ lookup("env", "OPERATOR_VERSION") }}'
-    app.kubernetes.io/component: database
 spec:
   selector:
     matchLabels:
@@ -48,6 +47,9 @@ spec:
         - name: {{ secret }}
 {% endfor %}
 {% endif %}
+{# postgres_priority_class is always defined, so an empty one is rendered as
+   ''. Leaving it out instead would change the pod template and restart
+   PostgreSQL on every deployment, for no difference in where it runs. #}
 {% if postgres_priority_class is defined %}
       priorityClassName: '{{ postgres_priority_class }}'
 {% endif %}
@@ -220,7 +222,6 @@ metadata:
     app.kubernetes.io/part-of: '{{ ansible_operator_meta.name }}'
     app.kubernetes.io/managed-by: '{{ deployment_type }}-operator'
     app.kubernetes.io/operator-version: '{{ lookup("env", "OPERATOR_VERSION") }}'
-    app.kubernetes.io/component: database
 spec:
   ports:
     - port: 5432

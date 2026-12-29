@@ -7,7 +7,6 @@ In a scenario where custom volumes and volume mounts are required to either over
 | extra_volumes                      | Specify extra volumes to add to the application pod      | ''      |
 | web_extra_volume_mounts            | Specify volume mounts to be added to Web container       | ''      |
 | task_extra_volume_mounts           | Specify volume mounts to be added to Task container      | ''      |
-| rsyslog_extra_volume_mounts        | Specify volume mounts to be added to Rsyslog container   | ''      |
 | ee_extra_volume_mounts             | Specify volume mounts to be added to Execution container | ''      |
 | init_container_extra_volume_mounts | Specify volume mounts to be added to Init container      | ''      |
 | init_container_extra_commands      | Specify additional commands for Init container           | ''      |
@@ -68,123 +67,23 @@ spec:
 !!! warning
     **Volume and VolumeMount names cannot contain underscores(_)**
 
-## Web Service Listen Queue
+## Web Service
 
-The web service accepts one listen queue setting:
+The web container serves the API and the user interface itself: there is no
+nginx in front of it and no uwsgi behind it, so there is no nginx.conf to
+extend and no listen queue or worker count to size. `uwsgi_listen_queue_size`
+and the `nginx_*` fields are still accepted in the spec, so that a resource
+written for an earlier operator applies, and have no effect.
 
-* `uwsgi_listen_queue_size` (default 128), the socket listen queue size for the web service
+## Custom Logos and Favicon
 
-**Note:** Increasing the listen queue beyond 128 requires that the sysctl setting net.core.somaxconn be set to an equal value or higher.
-  The operator will set the appropriate securityContext sysctl value for you, but it is a required that this sysctl be added to an allowlist on the kubelet level. [See kubernetes docs about allowing this sysctl setting](https://kubernetes.io/docs/tasks/administer-cluster/sysctl-cluster/#enabling-unsafe-sysctls).
-
-Increasing the listen queue allows the web service to queue up requests not yet
-being handled, which may allow the web pods to handle more "bursty" request
-patterns if many requests (more than 128) tend to come in a short period of
-time, but can all be handled before any other time outs may apply. It also
-supplies the default for `nginx_worker_connections` and
-`nginx_listen_queue_size`, so see the related nginx configuration below.
-
-The name keeps its `uwsgi_` prefix because it is a field users set in the AWX
-spec. The web service itself is uvicorn.
-
-## Custom Nginx Configuration
-
-Using the [extra_volumes feature](#custom-volume-and-volume-mount-options), it is possible to extend the nginx.conf.
-
-1. Create a ConfigMap with the extra settings you want to include in the nginx.conf
-2. Create an extra_volumes entry in the AWX spec for this ConfigMap
-3. Create an web_extra_volume_mounts entry in the AWX spec to mount this volume
-
-The Ascender nginx config automatically includes /etc/nginx/conf.d/*.conf if present.
-
-Additionally there are some global configuration values in the base nginx
-config that are available for setting with individual variables.
-These vars relate to the vertical and horizontal scalibility of the web service.
-Increasing the number of processes allows more requests to be actively handled
-per web pod, but will consume more CPU and Memory and the resource requests
-should be increased in tandem.  Increasing the listen queue allows nginx to
-queue up requests not yet being handled by the active worker processes, which
-may allow the web pods to handle more "bursty" request patterns if many
-requests (more than 128) tend to come in a short period of time, but can all be
-handled before any other time outs may apply. Also see the web service listen queue above.
-
-* [worker_processes](http://nginx.org/en/docs/ngx_core_module.html#worker_processes) with `nginx_worker_processes` (default of 1)
-* [worker_cpu_affinity](http://nginx.org/en/docs/ngx_core_module.html#worker_cpu_affinity) with `nginx_worker_cpu_affinity` (default "auto")
-* [worker_connections](http://nginx.org/en/docs/ngx_core_module.html#worker_connections) with `nginx_worker_connections` (minimum of 1024)
-* [listen](https://nginx.org/en/docs/http/ngx_http_core_module.html#listen) with `nginx_listen_queue_size` (defaults to `uwsgi_listen_queue_size`)
-
-## Custom Logos
-
-You can use custom volume mounts to mount in your own logos to be displayed instead of the Ascender logo.
-There are two different logos, one to be displayed on page headers, and one for the login screen.
-
-First, create configmaps for the logos from local `logo-login.svg` and `logo-header.svg` files.
-
-```bash
-kubectl create configmap logo-login-configmap --from-file logo-login.svg
-kubectl create configmap logo-header-configmap --from-file logo-header.svg
-```
-
-Then specify the extra_volume and web_extra_volume_mounts on your AWX CR spec
-
-```yaml
----
-spec:
-  ...
-  extra_volumes: |
-    - name: logo-login
-      configMap:
-        defaultMode: 420
-        items:
-          - key: logo-login.svg
-            path: logo-login.svg
-        name: logo-login-configmap
-    - name: logo-header
-      configMap:
-        defaultMode: 420
-        items:
-          - key: logo-header.svg
-            path: logo-header.svg
-        name: logo-header-configmap
-  web_extra_volume_mounts: |
-    - name: logo-login
-      mountPath: /var/lib/awx/public/static/media/logo-login.svg
-      subPath: logo-login.svg
-    - name: logo-header
-      mountPath: /var/lib/awx/public/static/media/logo-header.svg
-      subPath: logo-header.svg
-```
-
-## Custom Favicon
-
-You can also use custom volume mounts to mount in your own favicon to be displayed in your Ascender browser tab.
-
-First, create the configmap from a local `favicon.ico` file.
-
-```bash
-kubectl create configmap favicon-configmap --from-file favicon.ico
-```
-
-Then specify the extra_volume and web_extra_volume_mounts on your AWX CR spec
-
-```yaml
----
-spec:
-  ...
-  extra_volumes: |
-    - name: favicon
-      configMap:
-        defaultMode: 420
-        items:
-          - key: favicon.ico
-            path: favicon.ico
-        name: favicon-configmap
-  web_extra_volume_mounts: |
-    - name: favicon
-      mountPath: /var/lib/awx/public/static/media/favicon.ico
-      subPath: favicon.ico
-```
+The user interface's files are built into the web image, so a logo or favicon
+mounted over a path in the container is not served. The login logo is the
+`CUSTOM_LOGO` setting, changed in the user interface under Settings, User
+Interface, or through `/api/v2/settings/ui/`.
 
 ## Custom Ascender Configuration
 
-Refer to the [Extra Settings](./extra-settings.md) documentation for customizing the Ascender configuration.
+Refer to the [Extra Settings](./extra-settings.md) documentation for customizing the Ascender configuration. What the web and task containers take from their
+environment can be set with `web_extra_env` and `task_extra_env`; see
+[Exporting Environment Variables to Containers](./exporting-environment-variables-to-containers.md).
