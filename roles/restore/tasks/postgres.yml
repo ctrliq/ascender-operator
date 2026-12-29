@@ -124,17 +124,35 @@
 
 # The database is dropped if it exists, so an attempt that follows one which
 # dropped it but did not create it again goes on. A managed database is
-# dropped and created by the PostgreSQL superuser, in the PostgreSQL pod:
-# the deployment's own user may not create databases.
+# dropped and created by a PostgreSQL superuser, in the PostgreSQL pod. That
+# is postgres in an image based on rhel8/postgresql, where the deployment's
+# own user may not create databases, and the deployment's own user in one
+# based on postgres, which has no postgres role. The first of the two that is
+# a superuser is used.
 - name: Drop and create the managed database
   k8s_exec:
     namespace: "{{ ansible_operator_meta.namespace }}"
     pod: "{{ postgres_pod_name }}"
     container: postgres
-    command: >-
-      psql -v ON_ERROR_STOP=1 -U postgres -d postgres
-      -c {{ ('DROP DATABASE IF EXISTS ' ~ _sql_database ~ ' WITH (FORCE);') | quote }}
-      -c {{ ('CREATE DATABASE ' ~ _sql_database ~ ' WITH OWNER = ' ~ _sql_owner ~ ';') | quote }}
+    command: "bash -c {{ _force_drop_db_script | quote }}"
+  vars:
+    _force_drop_db_script: |
+      set -e -o pipefail
+      admin=
+      for user in postgres "$POSTGRES_USER"; do
+        is_super="$(psql -At -U "$user" -d postgres -c 'SELECT rolsuper FROM pg_roles WHERE rolname = current_user' 2>/dev/null)" || true
+        if [[ "$is_super" == t ]]; then
+          admin="$user"
+          break
+        fi
+      done
+      if [[ -z "$admin" ]]; then
+        echo 'force_drop_db found no PostgreSQL superuser to drop the database with.' >&2
+        exit 1
+      fi
+      psql -v ON_ERROR_STOP=1 -U "$admin" -d postgres \
+        -c {{ ('DROP DATABASE IF EXISTS ' ~ _sql_database ~ ' WITH (FORCE);') | quote }} \
+        -c {{ ('CREATE DATABASE ' ~ _sql_database ~ ' WITH OWNER = ' ~ _sql_owner ~ ';') | quote }}
   register: _force_drop_managed_db
   no_log: "{{ no_log }}"
   # k8s_exec reports the command's exit status in rc and does not fail on it.
