@@ -215,14 +215,19 @@
       # backup holds are dropped first, with their partitions, which leaves
       # --clean none of those constraints to drop.
       #
-      # The backup's tables are read from its table of contents, whose fields
-      # are separated by spaces; a table whose name holds one is not matched,
-      # and is left to --clean as before. The list holds every partition, one
-      # an hour for each event table, and may outgrow what one command-line
-      # argument can hold, so psql reads it from a file.
+      # The backup's tables are read from its table of contents, which puts
+      # one space between fields and does not quote names. An entry with
+      # exactly seven fields is a table whose schema and name hold no space;
+      # any other, such as one for a name with a space at either end or in
+      # the middle, cannot be read for certain and is left out, and its table
+      # is left to --clean as before. Each table is written as its schema and
+      # name with one space between them, which no table that was left out
+      # can match. The list holds every partition, one an hour for each event
+      # table, and may outgrow what one command-line argument can hold, so
+      # psql reads it from a file.
       BACKUP_TABLES="$(mktemp)"
       export BACKUP_TABLES
-      pg_restore -l "$dump" | awk '$4 == "TABLE" && $5 != "DATA" && $5 != "ATTACH" { print $5 "." $6 }' > "$BACKUP_TABLES"
+      pg_restore -l "$dump" | awk -F '[ ]' 'NF == 7 && $4 == "TABLE" { print $5 " " $6 }' > "$BACKUP_TABLES"
       PGPASSWORD={{ awx_postgres_pass | string | quote }} psql -v ON_ERROR_STOP=1 -q \
         -U {{ awx_postgres_user | string | quote }} \
         -h {{ resolvable_db_host | string | quote }} \
@@ -234,7 +239,7 @@
         JOIN pg_class c ON c.oid = p.partrelid
         JOIN pg_namespace n ON n.oid = c.relnamespace
        WHERE NOT c.relispartition
-         AND n.nspname || '.' || c.relname = ANY (string_to_array(:'tables', E'\n'))
+         AND n.nspname || ' ' || c.relname = ANY (string_to_array(:'tables', E'\n'))
       \gexec
       SQL
       rm -f "$BACKUP_TABLES"
