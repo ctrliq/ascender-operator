@@ -162,6 +162,12 @@ spec:
               backupClaim:
                 description: Backup persistent volume claim
                 type: string
+              pendingBackupDirectory:
+                description: Directory on pendingBackupClaim that a backup attempt is writing to until it completes, removed if the attempt does not complete
+                type: string
+              pendingBackupClaim:
+                description: Persistent volume claim of pendingBackupDirectory
+                type: string
               managementPodPullSecrets:
                 description: The pull secrets the backup's management pod used, which removing the backup uses again
                 type: array

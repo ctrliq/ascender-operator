@@ -44,6 +44,47 @@
     set_fact:
       backup_complete: true
 
+  # A failed attempt removes the directory it was writing, while its
+  # management pod is still there to do it: it is no usable backup, and every
+  # retry writes a new one. If that cannot be done, the directory stays
+  # recorded as pending for the next attempt or the finalizer to remove. Only
+  # a directory this attempt recorded is its own: before that, the pending
+  # record may still be an earlier attempt's, and is left for the next one.
+  # The original failure is then raised again, so the backup still fails.
+  rescue:
+  # A task failed by failed_when has no msg of its own.
+  - name: Note the failure of this attempt
+    set_fact:
+      _backup_failure: >-
+        {{ ansible_failed_result.msg
+           | default('The task "' ~ (ansible_failed_task.name | default('unknown')) ~ '" failed.', true) }}
+
+  - name: Remove the directory of this failed attempt
+    include_tasks:
+      file: delete_backup.yml
+      apply:
+        ignore_errors: true
+    vars:
+      _remove_backup_dir: "{{ backup_dir }}"
+    when: _backup_dir_recorded | default(false)
+
+  - name: Clear the pending backup directory just removed
+    operator_sdk.util.k8s_status:
+      api_version: '{{ api_version }}'
+      kind: "{{ kind }}"
+      name: "{{ ansible_operator_meta.name }}"
+      namespace: "{{ ansible_operator_meta.namespace }}"
+      status:
+        pendingBackupDirectory: null
+        pendingBackupClaim: null
+    when:
+    - _backup_dir_recorded | default(false)
+    - _remove_backup_dir_result is succeeded
+
+  - name: Fail with the error of this attempt
+    fail:
+      msg: "{{ _backup_failure }}"
+
   # Whether or not the backup succeeded: the next attempt starts a management
   # pod of its own.
   always:
