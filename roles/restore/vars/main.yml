@@ -16,4 +16,3 @@ image_pull_policy: IfNotPresent
 
 # If set to true, the restore process will delete the existing database and create a new one
 force_drop_db: false
-pg_drop_create: ''

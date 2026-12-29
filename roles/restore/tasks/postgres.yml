@@ -110,47 +110,71 @@
       -p {{ awx_postgres_port | string | quote }}
   no_log: "{{ no_log }}"
 
-# Each value is quoted for bash, and the database and the user are quoted as
-# SQL identifiers, so DROP and CREATE name exactly the database pg_restore
+# The database and the user are quoted as SQL identifiers, and each value is
+# quoted for bash, so DROP and CREATE name exactly the database pg_restore
 # connects to, whatever characters the names or the password hold.
-- name: Force drop and create database if force_drop_db is true
-  block:
-    - name: Set the database and its owner as SQL identifiers
-      set_fact:
-        _sql_database: >-
-          "{{ awx_postgres_database | string | replace('"', '""') }}"
-        _sql_owner: >-
-          "{{ awx_postgres_user | string | replace('"', '""') }}"
-      no_log: "{{ no_log }}"
+- name: Set the database and its owner as SQL identifiers
+  set_fact:
+    _sql_database: >-
+      "{{ awx_postgres_database | string | replace('"', '""') }}"
+    _sql_owner: >-
+      "{{ awx_postgres_user | string | replace('"', '""') }}"
+  no_log: "{{ no_log }}"
+  when: force_drop_db | bool
 
-    - name: Set drop db command
-      set_fact:
-        pg_drop_db: >-
-          PGPASSWORD={{ awx_postgres_pass | string | quote }} psql
-          -U {{ awx_postgres_user | string | quote }}
-          -h {{ resolvable_db_host | string | quote }}
-          -d postgres
-          -p {{ awx_postgres_port | string | quote }}
-          -c {{ ('DROP DATABASE ' ~ _sql_database ~ ' WITH (FORCE);') | quote }} ;
-      no_log: "{{ no_log }}"
+# The database is dropped if it exists, so an attempt that follows one which
+# dropped it but did not create it again goes on. A managed database is
+# dropped and created by the PostgreSQL superuser, in the PostgreSQL pod:
+# the deployment's own user may not create databases.
+- name: Drop and create the managed database
+  k8s_exec:
+    namespace: "{{ ansible_operator_meta.namespace }}"
+    pod: "{{ postgres_pod_name }}"
+    container: postgres
+    command: >-
+      psql -v ON_ERROR_STOP=1 -U postgres -d postgres
+      -c {{ ('DROP DATABASE IF EXISTS ' ~ _sql_database ~ ' WITH (FORCE);') | quote }}
+      -c {{ ('CREATE DATABASE ' ~ _sql_database ~ ' WITH OWNER = ' ~ _sql_owner ~ ';') | quote }}
+  register: _force_drop_managed_db
+  no_log: "{{ no_log }}"
+  # k8s_exec reports the command's exit status in rc and does not fail on it.
+  # A failure to run the command at all comes back without an rc.
+  failed_when: _force_drop_managed_db.rc | default(1) != 0
+  when:
+    - force_drop_db | bool
+    - awx_postgres_type == 'managed'
 
-    - name: Set create db command
-      set_fact:
-        pg_create_db: >-
-          PGPASSWORD={{ awx_postgres_pass | string | quote }} psql
-          -U {{ awx_postgres_user | string | quote }}
-          -h {{ resolvable_db_host | string | quote }}
-          -d postgres
-          -p {{ awx_postgres_port | string | quote }}
-          -c {{ ('CREATE DATABASE ' ~ _sql_database ~ ' WITH OWNER = ' ~ _sql_owner ~ ';') | quote }} ;
-      no_log: "{{ no_log }}"
-
-    - name: Set complete pg restore command
-      set_fact:
-        pg_drop_create: >-
-          {{ pg_drop_db }}
-          {{ pg_create_db }}
-  when: force_drop_db
+# An unmanaged database is dropped and created by the deployment's own user,
+# which only works if that user may create databases. That is checked first:
+# otherwise the database would be dropped and could not be created again.
+- name: Drop and create the unmanaged database
+  k8s_exec:
+    namespace: "{{ backup_pvc_namespace }}"
+    pod: "{{ ansible_operator_meta.name }}-db-management-restore"
+    container: "{{ ansible_operator_meta.name }}-db-management"
+    command: "bash -c {{ _force_drop_db_script | quote }}"
+  vars:
+    _psql: >-
+      PGPASSWORD={{ awx_postgres_pass | string | quote }} psql -v ON_ERROR_STOP=1 -At
+      -U {{ awx_postgres_user | string | quote }}
+      -h {{ resolvable_db_host | string | quote }}
+      -d postgres
+      -p {{ awx_postgres_port | string | quote }}
+    _force_drop_db_script: |
+      set -e -o pipefail
+      can_create="$({{ _psql }} -c 'SELECT rolsuper OR rolcreatedb FROM pg_roles WHERE rolname = current_user')"
+      if [[ "$can_create" != t ]]; then
+        echo 'force_drop_db needs a database user that may create databases.' >&2
+        exit 1
+      fi
+      {{ _psql }} -c {{ ('DROP DATABASE IF EXISTS ' ~ _sql_database ~ ' WITH (FORCE);') | quote }}
+      {{ _psql }} -c {{ ('CREATE DATABASE ' ~ _sql_database ~ ' WITH OWNER = ' ~ _sql_owner ~ ';') | quote }}
+  register: _force_drop_unmanaged_db
+  no_log: "{{ no_log }}"
+  failed_when: _force_drop_unmanaged_db.rc | default(1) != 0
+  when:
+    - force_drop_db | bool
+    - awx_postgres_type != 'managed'
 
 # The script is passed to bash as one argument, and each value in it quoted
 # for bash.
@@ -178,12 +202,42 @@
       trap 'end_keepalive "$keepalive_file" "$keepalive_pid"' EXIT SIGINT SIGTERM
       echo keepalive_pid: $keepalive_pid
       set -e -o pipefail
-      {{ pg_drop_create | default('') }}
       dump={{ (backup_dir ~ '/tower.db') | quote }}
       jobs={{ [pg_restore_jobs | int, 1] | max }}
       if [[ "$(head -c 5 "$dump")" != PGDMP ]]; then
         jobs=1
       fi
+      # --clean drops the constraints of each table before the table, and
+      # PostgreSQL refuses to drop those a partition inherits from its
+      # partitioned table. Into a database that already holds the backup's
+      # tables, as after an earlier attempt, the restore then reports errors
+      # and fails although it loaded everything. The partitioned tables the
+      # backup holds are dropped first, with their partitions, which leaves
+      # --clean none of those constraints to drop.
+      #
+      # The backup's tables are read from its table of contents, whose fields
+      # are separated by spaces; a table whose name holds one is not matched,
+      # and is left to --clean as before. The list holds every partition, one
+      # an hour for each event table, and may outgrow what one command-line
+      # argument can hold, so psql reads it from a file.
+      BACKUP_TABLES="$(mktemp)"
+      export BACKUP_TABLES
+      pg_restore -l "$dump" | awk '$4 == "TABLE" && $5 != "DATA" && $5 != "ATTACH" { print $5 "." $6 }' > "$BACKUP_TABLES"
+      PGPASSWORD={{ awx_postgres_pass | string | quote }} psql -v ON_ERROR_STOP=1 -q \
+        -U {{ awx_postgres_user | string | quote }} \
+        -h {{ resolvable_db_host | string | quote }} \
+        -d {{ awx_postgres_database | string | quote }} \
+        -p {{ awx_postgres_port | string | quote }} <<'SQL'
+      \set tables `cat "$BACKUP_TABLES"`
+      SELECT format('DROP TABLE IF EXISTS %I.%I CASCADE', n.nspname, c.relname)
+        FROM pg_partitioned_table p
+        JOIN pg_class c ON c.oid = p.partrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE NOT c.relispartition
+         AND n.nspname || '.' || c.relname = ANY (string_to_array(:'tables', E'\n'))
+      \gexec
+      SQL
+      rm -f "$BACKUP_TABLES"
       PGPASSWORD={{ awx_postgres_pass | string | quote }} {{ pg_restore }} --jobs "$jobs" "$dump"
       PG_RC=$?
       set +e +o pipefail

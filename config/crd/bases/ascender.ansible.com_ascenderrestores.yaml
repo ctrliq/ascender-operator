@@ -136,7 +136,7 @@ spec:
                 type: boolean
                 default: true
               force_drop_db:
-                description: Force drop the database before restoring. USE WITH CAUTION!
+                description: Drop the database and create it again before restoring. An unmanaged one needs a user that may create databases. USE WITH CAUTION!
                 type: boolean
                 default: false
               pg_restore_jobs:
