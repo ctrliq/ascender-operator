@@ -213,7 +213,9 @@
       # tables, as after an earlier attempt, the restore then reports errors
       # and fails although it loaded everything. The partitioned tables the
       # backup holds are dropped first, with their partitions, which leaves
-      # --clean none of those constraints to drop.
+      # --clean none of those constraints to drop. They are dropped without
+      # CASCADE, so an object the backup may not hold, such as a view made on
+      # one of them, stops the restore rather than being dropped with it.
       #
       # The backup's tables are read from its table of contents, which puts
       # one space between fields and does not quote names. An entry with
@@ -234,7 +236,7 @@
         -d {{ awx_postgres_database | string | quote }} \
         -p {{ awx_postgres_port | string | quote }} <<'SQL'
       \set tables `cat "$BACKUP_TABLES"`
-      SELECT format('DROP TABLE IF EXISTS %I.%I CASCADE', n.nspname, c.relname)
+      SELECT format('DROP TABLE IF EXISTS %I.%I', n.nspname, c.relname)
         FROM pg_partitioned_table p
         JOIN pg_class c ON c.oid = p.partrelid
         JOIN pg_namespace n ON n.oid = c.relnamespace
